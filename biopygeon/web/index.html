@@ -119,6 +119,8 @@
   .btn-primary:hover { background: var(--primary-hover); }
   .btn-dark { background: var(--dark); border-color: var(--dark); color: #fff; }
   .btn-dark:hover { background: #1e293b; }
+  .btn-ghost-dark { background: #1e293b; border-color: #5eead4; color: #5eead4; }
+  .btn-ghost-dark:hover { background: var(--primary); border-color: var(--primary); color: #fff; }
   .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 7px; }
 
   .chip-btn {
@@ -278,7 +280,8 @@
         <div class="row" style="gap:10px">
           <label class="check-pill"><input id="src-openalex" type="checkbox" checked> OpenAlex</label>
           <label class="check-pill"><input id="src-pubmed" type="checkbox" checked> PubMed</label>
-          <label class="check-pill"><input id="src-s2" type="checkbox"> Semantic Scholar</label>
+          <label class="check-pill"><input id="src-epmc" type="checkbox" checked> Europe PMC</label>
+          <label class="check-pill"><input id="src-s2" type="checkbox"> Semantic Scholar <span style="font-weight:400;color:var(--muted)">(optional key)</span></label>
           <label class="check-pill"><input id="lit-oa" type="checkbox"> Open Access only</label>
           <div style="display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap">
             <input id="lit-limit" type="number" min="5" max="100" value="20" style="width:74px" title="Max per source">
@@ -300,7 +303,7 @@
             <a class="btn btn-sm" href="/api/export/bibtex">BibTeX</a>
             <a class="btn btn-sm" href="/api/export/manifest">Manifest JSON</a>
             <button class="btn btn-sm btn-primary" onclick="saveRunBundle()">Save Run Bundle</button>
-            <button class="btn btn-sm btn-dark" onclick="switchTab('biblio')">Open Studio →</button>
+            <button class="btn btn-sm btn-ghost-dark" onclick="switchTab('biblio')">Open Studio →</button>
           </div>
         </div>
 
@@ -510,6 +513,7 @@ async function runLitSearch() {
   const sources = [];
   if (document.getElementById('src-openalex').checked) sources.push('openalex');
   if (document.getElementById('src-pubmed').checked) sources.push('pubmed');
+  if (document.getElementById('src-epmc').checked) sources.push('europepmc');
   if (document.getElementById('src-s2').checked) sources.push('semanticscholar');
   if (!sources.length) { showMsg('lit-status', 'Select at least one source.', 'warn'); return; }
 

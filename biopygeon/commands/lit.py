@@ -33,7 +33,7 @@ console = Console()
 def lit_search(
     query: str = typer.Argument(..., help="Academic search query."),
     limit: int = typer.Option(25, "--limit", "-n", min=1, max=100, help="Max results per source."),
-    sources: str = typer.Option("openalex,pubmed", "--sources", "-s", help="Comma-separated: openalex,pubmed,s2"),
+    sources: str = typer.Option("openalex,pubmed,europepmc", "--sources", "-s", help="Comma-separated: openalex,pubmed,europepmc,s2"),
     year_from: Optional[int] = typer.Option(None, "--year-from", help="Start publication year."),
     year_to: Optional[int] = typer.Option(None, "--year-to", help="End publication year."),
     oa: bool = typer.Option(False, "--oa", help="Open Access papers only (OpenAlex/S2)."),

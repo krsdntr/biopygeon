@@ -6,6 +6,7 @@ from biopygeon.engines.literature import (
     deduplicate_records,
     records_to_bibtex,
     records_to_csv,
+    search_europepmc,
     search_literature,
     search_openalex,
     search_pubmed,
@@ -135,6 +136,37 @@ def test_deduplicate_csv_bibtex_and_sha256_manifest():
 
 
 @responses.activate
+def test_search_europepmc():
+    responses.add(
+        responses.GET,
+        "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+        json={
+            "resultList": {
+                "result": [
+                    {
+                        "title": "Sea cucumber lectin review.",
+                        "authorString": "Sato M, Tanaka K.",
+                        "journalTitle": "Marine Drugs",
+                        "pubYear": "2024",
+                        "citedByCount": 14,
+                        "isOpenAccess": "Y",
+                        "doi": "10.3390/md2024",
+                        "abstractText": "C-type lectins from Holothuria.",
+                    }
+                ]
+            }
+        },
+        status=200,
+    )
+    res = search_europepmc("sea cucumber lectin", max_results=5, oa_only=True)
+    assert len(res) == 1
+    assert res[0]["source"] == "Europe PMC"
+    assert res[0]["is_oa"] == "Yes"
+    assert res[0]["doi"] == "10.3390/md2024"
+    assert "OPEN_ACCESS%3Ay" in responses.calls[0].request.url
+
+
+@responses.activate
 def test_search_literature_graceful_partial_error():
     responses.add(
         responses.GET,
@@ -148,7 +180,9 @@ def test_search_literature_graceful_partial_error():
         body="rate limited",
         status=429,
     )
-    out = search_literature("lectin", sources=("openalex", "semanticscholar"), max_results=5)
+    out = search_literature("lectin", sources=("openalex", "semanticscholar"), max_results=5, s2_retries=0)
     assert len(out["records"]) == 1
-    assert "semanticscholar" in out["stats"]["errors"]
+    err_msg = out["stats"]["errors"]["semanticscholar"]
+    assert "HTTP 429" in err_msg
+    assert "?query=" not in err_msg
     assert json.dumps(out)

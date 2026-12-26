@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -156,6 +157,7 @@ def search_pubmed(
     max_results: int = 25,
     year_from: Optional[int] = None,
     year_to: Optional[int] = None,
+    oa_only: bool = False,
     email: Optional[str] = None,
     timeout: int = 20,
 ) -> List[Dict[str, Any]]:
@@ -165,7 +167,9 @@ def search_pubmed(
     if year_from or year_to:
         y1 = int(year_from) if year_from else 1900
         y2 = int(year_to) if year_to else datetime.now(timezone.utc).year
-        term = f"({query}) AND ({y1}[PDAT] : {y2}[PDAT])"
+        term = f"({term}) AND ({y1}[PDAT] : {y2}[PDAT])"
+    if oa_only:
+        term = f'({term}) AND "open access"[filter]'
 
     session = _make_session()
     esearch_params: Dict[str, Any] = {
@@ -245,6 +249,77 @@ def search_pubmed(
     return results
 
 
+def search_europepmc(
+    query: str,
+    max_results: int = 25,
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    oa_only: bool = False,
+    timeout: int = 20,
+) -> List[Dict[str, Any]]:
+    """Query Europe PMC REST API (zero API key required, rich biomedical metadata)."""
+    q = query.strip()
+    if year_from or year_to:
+        y1 = int(year_from) if year_from else 1900
+        y2 = int(year_to) if year_to else datetime.now(timezone.utc).year
+        q = f"({q}) AND (FIRST_PDATE:[{y1} TO {y2}])"
+    if oa_only:
+        q = f"({q}) AND (OPEN_ACCESS:y)"
+
+    params: Dict[str, Any] = {
+        "query": q,
+        "format": "json",
+        "resultType": "core",
+        "pageSize": max(1, min(100, int(max_results))),
+    }
+    session = _make_session()
+    resp = session.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search", params=params, timeout=timeout)
+    resp.raise_for_status()
+    items = (resp.json().get("resultList") or {}).get("result") or []
+
+    results: List[Dict[str, Any]] = []
+    for rec in items:
+        title = str(rec.get("title") or "").strip().rstrip(".")
+        if not title:
+            continue
+        authors = str(rec.get("authorString") or "Unknown").strip().rstrip(".") or "Unknown"
+        journal = str(
+            rec.get("journalTitle")
+            or (rec.get("journalInfo") or {}).get("journal", {}).get("title")
+            or "Unknown"
+        ).strip()
+        year = _parse_int(rec.get("pubYear"), 0)
+        citations = _parse_int(rec.get("citedByCount"), 0)
+        is_oa_flag = str(rec.get("isOpenAccess") or "").strip().upper() == "Y"
+        doi = normalize_doi(rec.get("doi"))
+        pmid = str(rec.get("pmid") or "").strip()
+        pmcid = str(rec.get("pmcid") or "").strip()
+        if doi:
+            doi_url = f"https://doi.org/{doi}"
+        elif pmcid:
+            doi_url = f"https://europepmc.org/article/PMC/{pmcid}"
+        elif pmid:
+            doi_url = f"https://europepmc.org/article/MED/{pmid}"
+        else:
+            doi_url = ""
+        abstract = str(rec.get("abstractText") or "").strip()
+        results.append(
+            {
+                "title": title,
+                "authors": authors,
+                "journal": journal or "Unknown",
+                "year": year,
+                "citations": citations,
+                "is_oa": "Yes" if is_oa_flag else "No",
+                "doi": doi,
+                "doi_url": doi_url,
+                "source": "Europe PMC",
+                "abstract": abstract,
+            }
+        )
+    return results
+
+
 def search_semanticscholar(
     query: str,
     max_results: int = 25,
@@ -253,8 +328,9 @@ def search_semanticscholar(
     oa_only: bool = False,
     api_key: Optional[str] = None,
     timeout: int = 20,
+    retries: int = 1,
 ) -> List[Dict[str, Any]]:
-    """Query Semantic Scholar Graph API (optional; handles rate-limits via caller)."""
+    """Query Semantic Scholar Graph API (optional; handles rate-limits cleanly)."""
     key = (api_key if api_key is not None else get_s2_key()).strip()
     headers = {"x-api-key": key} if key else {}
     params: Dict[str, Any] = {
@@ -272,12 +348,26 @@ def search_semanticscholar(
         params["openAccessPdf"] = "true"
 
     session = _make_session()
-    resp = session.get(
-        "https://api.semanticscholar.org/graph/v1/paper/search",
-        params=params,
-        headers=headers,
-        timeout=timeout,
-    )
+    attempts = max(1, retries + 1)
+    resp = None
+    for attempt in range(attempts):
+        resp = session.get(
+            "https://api.semanticscholar.org/graph/v1/paper/search",
+            params=params,
+            headers=headers,
+            timeout=timeout,
+        )
+        if resp.status_code == 429 and attempt < attempts - 1:
+            time.sleep(1.2)
+            continue
+        break
+
+    assert resp is not None
+    if resp.status_code == 429:
+        raise RuntimeError(
+            "Rate-limited (HTTP 429) — add a free Semantic Scholar API key in Settings, "
+            "or use OpenAlex / PubMed / Europe PMC."
+        )
     resp.raise_for_status()
     data = resp.json()
 
@@ -383,13 +473,14 @@ def deduplicate_records(records: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[st
 
 def search_literature(
     query: str,
-    sources: Sequence[str] = ("openalex", "pubmed"),
+    sources: Sequence[str] = ("openalex", "pubmed", "europepmc"),
     max_results: int = 25,
     year_from: Optional[int] = None,
     year_to: Optional[int] = None,
     oa_only: bool = False,
     email: Optional[str] = None,
     s2_key: Optional[str] = None,
+    s2_retries: int = 1,
 ) -> Dict[str, Any]:
     """Run multi-source literature search, deduplicate deterministically, and return records + stats."""
     q = query.strip()
@@ -398,7 +489,7 @@ def search_literature(
 
     selected = [s.strip().lower() for s in sources if s.strip()]
     if not selected:
-        selected = ["openalex", "pubmed"]
+        selected = ["openalex", "pubmed", "europepmc"]
 
     raw_records: List[Dict[str, Any]] = []
     source_counts: Dict[str, int] = {}
@@ -412,12 +503,23 @@ def search_literature(
                 )
             elif src == "pubmed":
                 recs = search_pubmed(
-                    q, max_results=max_results, year_from=year_from, year_to=year_to, email=email
+                    q, max_results=max_results, year_from=year_from, year_to=year_to, oa_only=oa_only, email=email
+                )
+            elif src in {"europepmc", "epmc", "europe_pmc"}:
+                src = "europepmc"
+                recs = search_europepmc(
+                    q, max_results=max_results, year_from=year_from, year_to=year_to, oa_only=oa_only
                 )
             elif src in {"s2", "semanticscholar", "semantic_scholar"}:
                 src = "semanticscholar"
                 recs = search_semanticscholar(
-                    q, max_results=max_results, year_from=year_from, year_to=year_to, oa_only=oa_only, api_key=s2_key
+                    q,
+                    max_results=max_results,
+                    year_from=year_from,
+                    year_to=year_to,
+                    oa_only=oa_only,
+                    api_key=s2_key,
+                    retries=s2_retries,
                 )
             else:
                 errors[src] = f"Unsupported source: {src}"
