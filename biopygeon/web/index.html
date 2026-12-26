@@ -223,7 +223,7 @@
       </div>
       <div>
         <div class="brand-title">Biopygeon</div>
-        <div class="brand-sub">Workbench v2.0</div>
+        <div class="brand-sub">Workbench v2.1</div>
       </div>
     </div>
 
@@ -241,6 +241,16 @@
         <span>Protein Target &amp; 3D<span class="nav-meta">ProtParam, AlphaFold, PDB</span></span>
       </button>
     </nav>
+
+    <div id="recent-runs-box" style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <span style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted)">Recent Saved Runs</span>
+        <button class="chip-btn" style="padding:2px 7px;font-size:10px" onclick="refreshRecentRuns()">Refresh</button>
+      </div>
+      <div id="recent-runs-list" style="display:flex;flex-direction:column;gap:4px;max-height:140px;overflow-y:auto;font-size:11px;color:var(--muted)">
+        <span>No saved runs yet.</span>
+      </div>
+    </div>
 
     <div class="ws-card">
       <div class="ws-title">Active Workspace</div>
@@ -284,7 +294,7 @@
           <label class="check-pill"><input id="src-s2" type="checkbox"> Semantic Scholar <span style="font-weight:400;color:var(--muted)">(optional key)</span></label>
           <label class="check-pill"><input id="lit-oa" type="checkbox"> Open Access only</label>
           <div style="display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap">
-            <input id="lit-limit" type="number" min="5" max="100" value="20" style="width:74px" title="Max per source">
+            <input id="lit-limit" type="number" min="5" max="500" value="25" style="width:74px" title="Max per source (up to 500 with pagination)">
             <input id="lit-yfrom" type="number" min="1950" max="2030" placeholder="From yr" style="width:88px">
             <input id="lit-yto" type="number" min="1950" max="2030" placeholder="To yr" style="width:88px">
           </div>
@@ -307,14 +317,16 @@
           </div>
         </div>
 
+        <div id="prisma-bar" class="grid-kpi" style="margin-bottom:14px"></div>
+
         <div class="card">
           <div class="card-title">
-            <span>Deduplicated Corpus</span>
+            <span>Deduplicated Corpus &amp; PRISMA Screening</span>
             <input id="lit-filter" type="text" placeholder="Filter titles / journals / authors..." oninput="renderLitTable()" style="max-width:260px;padding:6px 10px;font-size:12px">
           </div>
-          <div class="table-wrap" style="max-height:460px;overflow-y:auto">
+          <div class="table-wrap" style="max-height:480px;overflow-y:auto">
             <table>
-              <thead><tr><th>#</th><th>Title &amp; Authors</th><th>Journal</th><th>Year</th><th>Cites</th><th>OA</th><th>Source</th></tr></thead>
+              <thead><tr><th>#</th><th>Title &amp; Authors</th><th>Journal</th><th>Year</th><th>Cites</th><th>OA</th><th>Source</th><th>Screening</th></tr></thead>
               <tbody id="lit-tbody"></tbody>
             </table>
           </div>
@@ -351,7 +363,10 @@
         <div class="grid-kpi" id="biblio-kpis"></div>
 
         <div class="card">
-          <div class="card-title"><span>Publication Trend by Year</span></div>
+          <div class="card-title">
+            <span>Publication Trend by Year</span>
+            <button class="btn btn-sm" onclick="downloadTrendSvg()">Download SVG</button>
+          </div>
           <div id="chart-years"></div>
         </div>
 
@@ -433,8 +448,9 @@
 
             <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
               <div class="card-title" style="margin-bottom:8px"><span>Clean Local PDB for Docking</span></div>
-              <div class="row">
+              <div class="row" style="margin-bottom:8px">
                 <label class="check-pill"><input id="pdb-keep-ions" type="checkbox"> Keep catalytic ions</label>
+                <input id="pdb-chains" type="text" placeholder="Chains (e.g. A,B)" style="width:130px;padding:6px 8px;font-size:12px;font-family:var(--mono)" title="Leave blank to keep all chains">
                 <label class="btn btn-sm" style="cursor:pointer">Upload .pdb<input type="file" accept=".pdb" style="display:none" onchange="handleLocalPdbClean(event)"></label>
               </div>
               <div id="pdb-clean-result"></div>
@@ -478,10 +494,11 @@
 </div>
 
 <script>
-const APP = { records: [], biblio: null, manifest: null, lastCleanedPdb: '', lastCleanedName: 'cleaned.pdb' };
+const APP = { records: [], biblio: null, manifest: null, prisma: null, lastCleanedPdb: '', lastCleanedName: 'cleaned.pdb', lastTrendSvg: '' };
 
 // Keep server heartbeat alive
 setInterval(() => { fetch('/api/heartbeat', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).catch(() => {}); }, 25000);
+document.addEventListener('DOMContentLoaded', () => { refreshRecentRuns(); });
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -554,6 +571,7 @@ function applyLiteraturePayload(data) {
   APP.records = data.records || [];
   APP.biblio = data.bibliometrics || null;
   APP.manifest = data.manifest || null;
+  APP.prisma = data.prisma || (APP.manifest || {}).prisma || null;
   updateWorkspaceUI(data.workspace);
 
   document.getElementById('lit-empty').style.display = APP.records.length ? 'none' : 'block';
@@ -564,28 +582,115 @@ function applyLiteraturePayload(data) {
   const sha = ((APP.manifest || {}).checksums_sha256 || {}).corpus_csv || '';
   document.getElementById('st-sha').textContent = sha ? sha.slice(0, 14) + '…' : '—';
 
+  renderPrismaBar();
   renderLitTable();
   renderBiblioStudio();
 }
 
+function renderPrismaBar() {
+  const p = APP.prisma;
+  const el = document.getElementById('prisma-bar');
+  if (!el || !p) { if (el) el.innerHTML = ''; return; }
+  el.innerHTML = [
+    ['Identified', p.identified, 'Raw records', false],
+    ['Deduplicated', p.screened, `-${p.duplicates_removed} dups`, false],
+    ['Included', p.included, 'Selected', true],
+    ['Excluded', p.excluded, 'With reason', false],
+    ['Pending', p.pending, 'To screen', false],
+  ].map(([l, v, s, acc]) => `
+    <div class="kpi ${acc ? 'accent' : ''}" style="padding:10px 12px">
+      <div class="lbl">${esc(l)}</div>
+      <div class="val" style="font-size:19px">${esc(v)}</div>
+      <div class="sub">${esc(s)}</div>
+    </div>`).join('');
+}
+
 function renderLitTable() {
   const f = (document.getElementById('lit-filter').value || '').toLowerCase();
-  const rows = APP.records.filter(r =>
+  const indexed = APP.records.map((r, idx) => ({ r, idx })).filter(({ r }) =>
     !f || `${r.title} ${r.authors} ${r.journal}`.toLowerCase().includes(f)
   );
   const tbody = document.getElementById('lit-tbody');
-  tbody.innerHTML = rows.map((r, i) => `
+  tbody.innerHTML = indexed.map(({ r, idx }, displayIdx) => {
+    const st = r.screening_status || 'Pending';
+    return `
     <tr>
-      <td style="font-family:var(--mono);color:var(--muted)">${i + 1}</td>
+      <td style="font-family:var(--mono);color:var(--muted)">${displayIdx + 1}</td>
       <td>${r.doi_url ? `<a href="${esc(r.doi_url)}" target="_blank" rel="noreferrer">${esc(r.title)}</a>` : esc(r.title)}
           <div class="sub-txt">${esc((r.authors || '').slice(0, 100))}</div></td>
-      <td>${esc((r.journal || 'Unknown').slice(0, 42))}</td>
+      <td>${esc((r.journal || 'Unknown').slice(0, 38))}</td>
       <td style="font-family:var(--mono)">${r.year || '—'}</td>
       <td style="font-family:var(--mono);font-weight:700">${r.citations ?? 0}</td>
       <td><span class="badge ${r.is_oa === 'Yes' ? 'badge-oa' : ''}">${esc(r.is_oa || 'No')}</span></td>
       <td><span class="badge badge-src">${esc(r.source || '')}</span></td>
-    </tr>
-  `).join('');
+      <td style="min-width:130px">
+        <select onchange="updateScreening(${idx}, this.value, this.nextElementSibling ? this.nextElementSibling.value : '')" style="padding:4px 6px;font-size:11px;margin-bottom:4px">
+          <option value="Pending" ${st==='Pending'?'selected':''}>Pending</option>
+          <option value="Included" ${st==='Included'?'selected':''}>Included</option>
+          <option value="Excluded" ${st==='Excluded'?'selected':''}>Excluded</option>
+        </select>
+        ${st==='Excluded' ? `<input type="text" placeholder="Reason..." value="${esc(r.exclusion_reason||'')}" onchange="updateScreening(${idx}, 'Excluded', this.value)" style="padding:3px 6px;font-size:10.5px">` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function updateScreening(index, status, reason) {
+  try {
+    const resp = await fetch('/api/lit/screen', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ index, status, reason }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Screening update failed.');
+    APP.records[index] = data.record;
+    APP.prisma = data.prisma;
+    APP.manifest = data.manifest;
+    updateWorkspaceUI(data.workspace);
+    const sha = ((APP.manifest || {}).checksums_sha256 || {}).corpus_csv || '';
+    document.getElementById('st-sha').textContent = sha ? sha.slice(0, 14) + '…' : '—';
+    renderPrismaBar();
+    renderLitTable();
+  } catch (err) {
+    showMsg('lit-status', err.message, 'err');
+  }
+}
+
+async function refreshRecentRuns() {
+  const listEl = document.getElementById('recent-runs-list');
+  if (!listEl) return;
+  try {
+    const resp = await fetch('/api/runs');
+    const data = await resp.json();
+    const runs = data.runs || [];
+    if (!runs.length) {
+      listEl.innerHTML = '<span>No saved runs yet.</span>';
+      return;
+    }
+    listEl.innerHTML = runs.map(r => `
+      <button class="chip-btn" style="text-align:left;border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:1px" onclick="loadSavedRun('${esc(r.folder_name)}')">
+        <span style="font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.query)}</span>
+        <span style="font-family:var(--mono);font-size:9.5px;color:var(--muted)">${r.unique_total} papers • ${esc(r.sha256_prefix || '—')}</span>
+      </button>`).join('');
+  } catch {
+    listEl.innerHTML = '<span>Unavailable.</span>';
+  }
+}
+
+async function loadSavedRun(folder_name) {
+  try {
+    const resp = await fetch('/api/runs/load', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ folder_name }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Load failed.');
+    applyLiteraturePayload(data);
+    switchTab('lit');
+    showMsg('lit-status', `Reloaded saved run "${data.query}" (${data.records.length} papers).`, 'ok');
+  } catch (err) {
+    showMsg('lit-status', err.message, 'err');
+  }
 }
 
 async function saveRunBundle() {
@@ -594,6 +699,7 @@ async function saveRunBundle() {
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || 'Save failed.');
     showMsg('lit-status', `Saved reproducible bundle (CSV, BibTeX, manifest.json, HTML report) to: ${data.paths.folder}`, 'ok');
+    refreshRecentRuns();
   } catch (err) {
     showMsg('lit-status', err.message, 'err');
   }
@@ -640,7 +746,9 @@ function renderBiblioStudio() {
               <text x="${(x+bw/2).toFixed(1)}" y="${Math.max(12,y-4).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="#334155">${it.papers}</text>
               ${showLbl ? `<text x="${(x+bw/2).toFixed(1)}" y="${h-10}" text-anchor="middle" font-size="10.5" fill="#64748b">${it.year}</text>` : ''}`;
     }).join('');
-    document.getElementById('chart-years').innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block"><line x1="${pl}" y1="${pt+ph}" x2="${w-pr}" y2="${pt+ph}" stroke="#cbd5e1"/>${bars}</svg>`;
+    const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block;font-family:Inter,Arial,sans-serif"><rect width="${w}" height="${h}" fill="#ffffff"/><line x1="${pl}" y1="${pt+ph}" x2="${w-pr}" y2="${pt+ph}" stroke="#cbd5e1"/>${bars}</svg>`;
+    APP.lastTrendSvg = svgStr;
+    document.getElementById('chart-years').innerHTML = svgStr;
   }
 
   const hbars = (items, lk, vk) => {
@@ -788,13 +896,29 @@ function renderTargetResult(data) {
   document.getElementById('tgt-structures').innerHTML = parts.join('');
 }
 
+function downloadTrendSvg() {
+  if (!APP.lastTrendSvg) return;
+  const blob = new Blob([APP.lastTrendSvg], { type: 'image/svg+xml;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'publication_trend.svg';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function getSelectedChains() {
+  const raw = (document.getElementById('pdb-chains')?.value || '').trim();
+  return raw ? raw.split(',').map(s => s.trim()).filter(Boolean) : null;
+}
+
 async function cleanAndPreviewRemote(pdb_url, name) {
   const keep_ions = document.getElementById('pdb-keep-ions').checked;
+  const chains = getSelectedChains();
   document.getElementById('pdb-clean-result').innerHTML = '<div class="status-msg status-ok">Downloading &amp; cleaning PDB...</div>';
   try {
     const resp = await fetch('/api/target/clean-pdb', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ pdb_url, keep_ions }),
+      body: JSON.stringify({ pdb_url, keep_ions, chains }),
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || 'PDB cleaning failed.');
@@ -809,10 +933,11 @@ async function handleLocalPdbClean(ev) {
   if (!file) return;
   const pdb_text = await file.text();
   const keep_ions = document.getElementById('pdb-keep-ions').checked;
+  const chains = getSelectedChains();
   try {
     const resp = await fetch('/api/target/clean-pdb', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ pdb_text, keep_ions }),
+      body: JSON.stringify({ pdb_text, keep_ions, chains }),
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || 'PDB cleaning failed.');
@@ -826,10 +951,24 @@ function showCleanedPdb(data, filename) {
   APP.lastCleanedPdb = data.cleaned_pdb;
   APP.lastCleanedName = filename;
   const st = data.stats;
+  const insp = data.inspection || st.inspection || {};
+  const chainsInfo = (insp.chains || []).map(c => `${c.chain}(${c.residue_count}r)`).join(', ');
+  const breaksHtml = (insp.chain_breaks || []).length
+    ? `<div style="color:#92400e;margin-top:6px">⚠ Detected ${insp.chain_breaks.length} chain break(s): ${insp.chain_breaks.slice(0,3).map(b => `${esc(b.chain)}:${b.after_resseq}→${b.before_resseq} (${b.missing_count} missing)`).join('; ')}</div>`
+    : '';
+  const ligsHtml = (insp.ligand_boxes || []).map(l => `
+    <div style="margin-top:8px;padding:7px 9px;background:#0f172a;color:#e2e8f0;border-radius:7px;font-family:var(--mono);font-size:10.5px">
+      <div style="color:#5eead4;font-weight:700;margin-bottom:3px">Ligand ${esc(l.resname)} (${esc(l.chain)}:${l.resseq}, ${l.atom_count} atoms)</div>
+      <div style="word-break:break-all">${esc(l.vina_args)}</div>
+      <button class="btn btn-sm" style="margin-top:5px;padding:3px 8px;font-size:10px" onclick="navigator.clipboard.writeText('${esc(l.vina_args)}')">Copy Vina Box</button>
+    </div>`).join('');
   document.getElementById('pdb-clean-result').innerHTML = `
     <div class="status-msg status-ok">
       <b>Cleaned ${esc(filename)}</b> — Kept ${st.atom_kept} ATOMs, ${st.ions_kept} ions | Removed ${st.water_removed} HOH, ${st.hetatm_removed} HETATM, ${st.altloc_removed} altLoc<br>
+      ${chainsInfo ? `<span>Chains found: <b>${esc(chainsInfo)}</b></span><br>` : ''}
       <span style="font-family:var(--mono);font-size:10.5px">SHA-256: ${st.cleaned_sha256.slice(0, 20)}…</span>
+      ${breaksHtml}
+      ${ligsHtml}
       <div style="margin-top:8px"><button class="btn btn-sm btn-primary" onclick="downloadCleanedPdb()">Download ${esc(filename)}</button></div>
     </div>`;
   render3DPreview(data.cleaned_pdb);

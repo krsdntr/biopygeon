@@ -85,14 +85,21 @@ def target_clean_pdb(
     input_pdb: Path = typer.Argument(..., exists=True, readable=True, help="Input .pdb file."),
     out: Path = typer.Option(..., "--out", "-o", help="Output cleaned .pdb path."),
     keep_ions: bool = typer.Option(False, "--keep-ions", help="Retain catalytic metal ions (ZN, MG, CA, MN, FE, ...)."),
+    chains: Optional[str] = typer.Option(None, "--chains", "-c", help="Optional comma-separated chain IDs to keep (e.g. A,B)."),
 ) -> None:
-    """Strip waters, non-target HETATM records, ANISOU, and altLoc duplicates for docking prep."""
+    """Inspect ligands/breaks, strip waters/HETATM/altLoc/ANISOU, and export a docking-ready PDB."""
     raw = input_pdb.read_text(encoding="utf-8", errors="replace")
-    cleaned, stats = clean_pdb_text(raw, keep_ions=keep_ions)
+    chain_list = [c.strip() for c in chains.split(",") if c.strip()] if chains else None
+    cleaned, stats = clean_pdb_text(raw, keep_ions=keep_ions, chains=chain_list)
     out.write_text(cleaned, encoding="utf-8")
     console.print(f"[green]Cleaned PDB saved:[/green] {out.resolve()}")
     console.print(
         f"Kept {stats['atom_kept']} ATOMs, {stats['ions_kept']} ions | "
         f"Removed {stats['water_removed']} HOH, {stats['hetatm_removed']} HETATM, {stats['altloc_removed']} altLoc"
     )
+    insp = stats.get("inspection") or {}
+    if insp.get("chain_breaks"):
+        console.print(f"[yellow]Detected {len(insp['chain_breaks'])} chain break(s)/missing residue gap(s).[/yellow]")
+    for lig in insp.get("ligand_boxes") or []:
+        console.print(f"[cyan]Ligand {lig['resname']} (chain {lig['chain']}:{lig['resseq']}):[/cyan] {lig['vina_args']}")
     console.print(f"[dim]SHA-256:[/dim] {stats['cleaned_sha256']}")

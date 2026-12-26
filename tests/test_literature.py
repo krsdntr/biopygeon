@@ -3,6 +3,7 @@ import responses
 
 from biopygeon.engines.literature import (
     build_audit_manifest,
+    compute_prisma_counts,
     deduplicate_records,
     records_to_bibtex,
     records_to_csv,
@@ -71,12 +72,40 @@ def test_search_pubmed_esearch_esummary():
         },
         status=200,
     )
-    res = search_pubmed("Holothuria lectin", max_results=5)
+    responses.add(
+        responses.GET,
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+        body=(
+            "<PubmedArticleSet><PubmedArticle>"
+            "<MedlineCitation><PMID>123456</PMID>"
+            "<Article><Abstract><AbstractText Label='RESULTS'>Binds GalNAc strongly.</AbstractText></Abstract></Article>"
+            "</MedlineCitation></PubmedArticle></PubmedArticleSet>"
+        ),
+        status=200,
+    )
+    res = search_pubmed("Holothuria lectin", max_results=5, oa_only=True)
     assert len(res) == 1
     assert res[0]["title"] == "Holothuria lectin binding"
     assert res[0]["year"] == 2023
     assert res[0]["is_oa"] == "Yes"
     assert res[0]["doi"] == "10.1093/glycob/test"
+    assert "Binds GalNAc strongly" in res[0]["abstract"]
+    assert "open+access" in responses.calls[0].request.url.lower()
+
+
+def test_prisma_counts_in_manifest():
+    recs = [
+        {"title": "P1", "screening_status": "Included", "exclusion_reason": ""},
+        {"title": "P2", "screening_status": "Excluded", "exclusion_reason": "Wrong organism"},
+        {"title": "P3", "screening_status": "Pending", "exclusion_reason": ""},
+    ]
+    prisma = compute_prisma_counts(recs, raw_total=5, duplicates_removed=2)
+    assert prisma["identified"] == 5
+    assert prisma["duplicates_removed"] == 2
+    assert prisma["included"] == 1
+    assert prisma["excluded"] == 1
+    assert prisma["pending"] == 1
+    assert prisma["exclusion_reasons"] == {"Wrong organism": 1}
 
 
 @responses.activate

@@ -20,7 +20,7 @@ def test_server_end_to_end():
 
         r_health = session.get(f"{base}/api/health", timeout=5)
         assert r_health.status_code == 200
-        assert r_health.json()["version"] == "2.0.0"
+        assert r_health.json()["version"] == "2.1.0"
 
         csv_payload = (
             "title,authors,journal,year,citations,is_oa,doi,source,abstract\n"
@@ -33,7 +33,15 @@ def test_server_end_to_end():
         assert session.get(f"{base}/api/export/csv", timeout=5).status_code == 200
         assert "@article{" in session.get(f"{base}/api/export/bibtex", timeout=5).text
         assert "checksums_sha256" in session.get(f"{base}/api/export/manifest", timeout=5).text
-        assert "<svg" in session.get(f"{base}/api/export/report", timeout=5).text
+        assert session.get(f"{base}/api/export/report", timeout=5).text.find("<svg") != -1
+
+        r_scr = session.post(f"{base}/api/lit/screen", json={"index": 0, "status": "Included"}, timeout=5)
+        assert r_scr.status_code == 200
+        assert r_scr.json()["prisma"]["included"] == 1
+
+        r_runs = session.get(f"{base}/api/runs", timeout=5)
+        assert r_runs.status_code == 200
+        assert "runs" in r_runs.json()
 
         fasta = ">sp|P68082|MYG_HORSE\nMGLSDGEWQQVLNVWGKVEADIAGHGQEVLIRLFTGHPETLEKFDKFKHLK"
         r_tgt = session.post(f"{base}/api/target/analyze", json={"fasta": fasta, "fetch_structures": False}, timeout=5)

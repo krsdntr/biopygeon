@@ -1,6 +1,6 @@
 ; Inno Setup script for Biopygeon v2.0 Windows Desktop Installer
 #define MyAppName "Biopygeon"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "Krisdiantoro"
 #define MyAppURL "https://github.com/krsdntr/biopygeon"
 #define MyAppExeName "Biopygeon.exe"

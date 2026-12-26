@@ -30,6 +30,7 @@ from biopygeon.engines.bibliometrics import (
 )
 from biopygeon.engines.literature import (
     build_audit_manifest,
+    compute_prisma_counts,
     records_to_bibtex,
     records_to_csv,
     save_run_bundle,
@@ -66,6 +67,8 @@ class WorkspaceState:
         self.manifest: Optional[Dict[str, Any]] = None
         self.biblio: Optional[Dict[str, Any]] = None
         self.html_report: str = ""
+        self.params: Dict[str, Any] = {}
+        self.stats: Dict[str, Any] = {}
         self.target: Optional[Dict[str, Any]] = None
         self.last_heartbeat: float = time.monotonic()
 
@@ -87,6 +90,8 @@ class WorkspaceState:
         html_report = render_standalone_report(query, biblio, manifest)
         with self._lock:
             self.query = query
+            self.params = params
+            self.stats = stats
             self.records = records
             self.csv_text = csv_text
             self.bib_text = bib_text
@@ -98,7 +103,37 @@ class WorkspaceState:
             "records": records,
             "stats": stats,
             "manifest": manifest,
+            "prisma": manifest.get("prisma"),
             "bibliometrics": biblio,
+        }
+
+    def update_screening(self, index: int, status: str, reason: str = "") -> Dict[str, Any]:
+        with self._lock:
+            if index < 0 or index >= len(self.records):
+                raise ValueError(f"Invalid record index: {index}")
+            norm_status = status.strip().capitalize()
+            if norm_status not in {"Pending", "Included", "Excluded"}:
+                raise ValueError(f"Invalid screening status: {status}")
+            self.records[index]["screening_status"] = norm_status
+            self.records[index]["exclusion_reason"] = reason.strip() if norm_status == "Excluded" else ""
+            records_copy = list(self.records)
+            query = self.query
+            params = dict(self.params)
+            stats = dict(self.stats)
+        csv_text = records_to_csv(records_copy)
+        bib_text = records_to_bibtex(records_copy)
+        manifest = build_audit_manifest(query, params, records_copy, csv_text, bib_text, stats)
+        html_report = render_standalone_report(query, self.biblio or compute_bibliometrics(records_copy), manifest)
+        with self._lock:
+            self.csv_text = csv_text
+            self.bib_text = bib_text
+            self.manifest = manifest
+            self.html_report = html_report
+        return {
+            "record": records_copy[index],
+            "prisma": manifest["prisma"],
+            "manifest": manifest,
+            "workspace": self.summary(),
         }
 
     def set_target(self, target_payload: Dict[str, Any]) -> None:
@@ -177,6 +212,34 @@ def create_server(port: int = 0, host: str = "127.0.0.1") -> tuple[ThreadingHTTP
                 )
                 return
 
+            if path == "/api/runs":
+                runs_dir = get_runs_dir()
+                entries: List[Dict[str, Any]] = []
+                if runs_dir.exists():
+                    for child in sorted(runs_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                        if not child.is_dir():
+                            continue
+                        mf = child / "audit_manifest.json"
+                        cf = child / "corpus.csv"
+                        if mf.exists() and cf.exists():
+                            try:
+                                meta = json.loads(mf.read_text(encoding="utf-8"))
+                                entries.append(
+                                    {
+                                        "folder_name": child.name,
+                                        "query": meta.get("query", child.name),
+                                        "generated_at_utc": meta.get("generated_at_utc", ""),
+                                        "unique_total": (meta.get("counts") or {}).get("unique_total", 0),
+                                        "sha256_prefix": ((meta.get("checksums_sha256") or {}).get("corpus_csv", ""))[:12],
+                                    }
+                                )
+                            except Exception:
+                                continue
+                        if len(entries) >= 15:
+                            break
+                self._send_json(HTTPStatus.OK, {"runs": entries, "runs_dir": str(runs_dir)})
+                return
+
             if path == "/api/export/csv":
                 if not state.csv_text:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "No active literature corpus."})
@@ -252,8 +315,8 @@ def create_server(port: int = 0, host: str = "127.0.0.1") -> tuple[ThreadingHTTP
             if path == "/api/lit/search":
                 try:
                     query = str(body.get("query") or "").strip()
-                    sources = body.get("sources") or ["openalex", "pubmed"]
-                    limit = max(1, min(100, int(body.get("limit") or 25)))
+                    sources = body.get("sources") or ["openalex", "pubmed", "europepmc"]
+                    limit = max(1, min(500, int(body.get("limit") or 25)))
                     year_from = int(body["year_from"]) if body.get("year_from") not in (None, "") else None
                     year_to = int(body["year_to"]) if body.get("year_to") not in (None, "") else None
                     oa_only = bool(body.get("oa_only", False))
@@ -298,6 +361,65 @@ def create_server(port: int = 0, host: str = "127.0.0.1") -> tuple[ThreadingHTTP
                         "errors": {},
                     }
                     payload = state.set_literature_run(label, {"mode": "csv_upload"}, records, stats)
+                    payload["workspace"] = state.summary()
+                    self._send_json(HTTPStatus.OK, payload)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if path == "/api/lit/screen":
+                try:
+                    idx = int(body["index"])
+                    status = str(body.get("status") or "Pending")
+                    reason = str(body.get("reason") or "")
+                    res = state.update_screening(idx, status, reason)
+                    self._send_json(HTTPStatus.OK, res)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if path == "/api/runs/load":
+                try:
+                    folder_name = str(body.get("folder_name") or "").strip()
+                    if not folder_name or "/" in folder_name or "\\" in folder_name or ".." in folder_name:
+                        raise ValueError("Invalid folder name.")
+                    run_path = (get_runs_dir() / folder_name).resolve()
+                    if run_path.parent != get_runs_dir().resolve() or not run_path.is_dir():
+                        raise ValueError("Saved run folder not found.")
+                    cf = run_path / "corpus.csv"
+                    mf = run_path / "audit_manifest.json"
+                    if not cf.exists():
+                        raise ValueError("corpus.csv missing in saved run.")
+                    meta = json.loads(mf.read_text(encoding="utf-8")) if mf.exists() else {}
+                    df_raw = pd.read_csv(cf)
+                    df_norm = normalize_dataframe(df_raw)
+                    records = df_norm.to_dict(orient="records")
+                    # Preserve screening_status / exclusion_reason if present in saved CSV
+                    cols_l = {c.lower().strip(): c for c in df_raw.columns}
+                    for i, rec in enumerate(records):
+                        if "screening_status" in cols_l:
+                            val = str(df_raw.iloc[i][cols_l["screening_status"]] or "Pending").strip()
+                            rec["screening_status"] = val if val in {"Pending", "Included", "Excluded"} else "Pending"
+                        else:
+                            rec["screening_status"] = "Pending"
+                        if "exclusion_reason" in cols_l:
+                            rval = df_raw.iloc[i][cols_l["exclusion_reason"]]
+                            rec["exclusion_reason"] = "" if pd.isna(rval) else str(rval).strip()
+                        else:
+                            rec["exclusion_reason"] = ""
+                    stats = meta.get("counts") or {
+                        "raw_total": len(records),
+                        "unique_total": len(records),
+                        "duplicates_removed": 0,
+                        "source_counts": {"saved_run": len(records)},
+                    }
+                    stats = {**stats, "errors": meta.get("errors", {})}
+                    payload = state.set_literature_run(
+                        str(meta.get("query") or folder_name),
+                        meta.get("parameters") or {"mode": "loaded_run"},
+                        records,
+                        stats,
+                    )
                     payload["workspace"] = state.summary()
                     self._send_json(HTTPStatus.OK, payload)
                 except Exception as exc:
@@ -375,12 +497,18 @@ def create_server(port: int = 0, host: str = "127.0.0.1") -> tuple[ThreadingHTTP
                     pdb_text = str(body.get("pdb_text") or "")
                     pdb_url = str(body.get("pdb_url") or "").strip()
                     keep_ions = bool(body.get("keep_ions", False))
+                    raw_chains = body.get("chains")
+                    chains = (
+                        [str(c).strip() for c in raw_chains if str(c).strip()]
+                        if isinstance(raw_chains, list)
+                        else None
+                    )
                     if not pdb_text and pdb_url:
                         pdb_text = download_allowed_pdb(pdb_url)
                     if not pdb_text.strip():
                         raise ValueError("Provide PDB file text or a valid AlphaFold/RCSB PDB URL.")
-                    cleaned, stats = clean_pdb_text(pdb_text, keep_ions=keep_ions)
-                    self._send_json(HTTPStatus.OK, {"cleaned_pdb": cleaned, "stats": stats})
+                    cleaned, stats = clean_pdb_text(pdb_text, keep_ions=keep_ions, chains=chains)
+                    self._send_json(HTTPStatus.OK, {"cleaned_pdb": cleaned, "stats": stats, "inspection": stats.get("inspection")})
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return

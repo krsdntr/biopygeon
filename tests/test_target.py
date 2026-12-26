@@ -5,6 +5,7 @@ from biopygeon.engines.target import (
     analyze_sequence,
     clean_pdb_text,
     fetch_alphafold_entry,
+    inspect_pdb_structure,
     parse_fasta,
     search_rcsb_pdb,
 )
@@ -85,3 +86,34 @@ def test_alphafold_and_rcsb_lookups():
 def test_clean_pdb_rejects_empty():
     with pytest.raises(ValueError):
         clean_pdb_text("REMARK empty file only")
+
+
+def test_inspect_pdb_ligand_box_breaks_and_chain_filter():
+    multi_pdb = "\n".join([
+        "ATOM      1  CA  GLY A   1      10.000  10.000  10.000  1.00 20.00           C",
+        "ATOM      2  CA  ALA A   2      11.000  10.000  10.000  1.00 20.00           C",
+        "ATOM      3  CA  SER A   6      15.000  10.000  10.000  1.00 20.00           C",
+        "ATOM      4  CA  GLY B   1      30.000  30.000  30.000  1.00 20.00           C",
+        "HETATM    5  C1  DRG A 200      12.000  12.000  12.000  1.00 18.00           C",
+        "HETATM    6  C2  DRG A 200      14.000  12.000  12.000  1.00 18.00           C",
+        "HETATM    7  C3  DRG A 200      12.000  14.000  12.000  1.00 18.00           C",
+        "HETATM    8  C4  DRG A 200      14.000  14.000  12.000  1.00 18.00           C",
+        "HETATM    9  O1  DRG A 200      13.000  13.000  14.000  1.00 18.00           O",
+        "END",
+    ])
+    insp = inspect_pdb_structure(multi_pdb)
+    assert [c["chain"] for c in insp["chains"]] == ["A", "B"]
+    assert len(insp["chain_breaks"]) == 1
+    assert insp["chain_breaks"][0]["missing_count"] == 3  # residues 3,4,5
+    assert len(insp["ligand_boxes"]) == 1
+    lig = insp["ligand_boxes"][0]
+    assert lig["resname"] == "DRG"
+    assert lig["center"]["x"] == 13.0
+    assert lig["size"]["x"] == 20.0
+    assert "--center_x 13.0" in lig["vina_args"]
+
+    cleaned_a, st_a = clean_pdb_text(multi_pdb, chains=["A"])
+    assert st_a["atom_kept"] == 3
+    assert st_a["chains_removed_atoms"] == 1
+    assert " B " not in cleaned_a
+    assert len(st_a["inspection"]["ligand_boxes"]) == 1

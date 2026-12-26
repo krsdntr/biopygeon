@@ -1,10 +1,11 @@
-"""Deterministic protein target profiling, AlphaFold/RCSB lookup, and PDB docking prep."""
+"""Deterministic protein target profiling, AlphaFold/RCSB lookup, ligand grid-box & PDB docking prep."""
 
 from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
 import requests
@@ -13,7 +14,6 @@ from biopygeon import __version__
 
 STANDARD_AA = set("ACDEFGHIKLMNPQRSTVWY")
 
-# EMBOSS / Biopython pKa values
 PKA = {
     "D": 3.9,
     "E": 4.07,
@@ -26,7 +26,6 @@ PKA = {
     "C_TERM": 3.65,
 }
 
-# Kyte-Doolittle hydropathy scale
 HYDROPATHY = {
     "A": 1.8, "R": -4.5, "N": -3.5, "D": -3.5, "C": 2.5,
     "Q": -3.5, "E": -3.5, "G": -0.4, "H": -3.2, "I": 4.5,
@@ -34,7 +33,6 @@ HYDROPATHY = {
     "S": -0.8, "T": -0.7, "W": -0.9, "Y": -1.3, "V": 4.2,
 }
 
-# Residue average molecular weights (free amino acid; subtract H2O per peptide bond)
 MW_FREE = {
     "A": 89.09, "R": 174.20, "N": 132.12, "D": 133.10, "C": 121.16,
     "Q": 146.15, "E": 147.13, "G": 75.07, "H": 155.16, "I": 131.18,
@@ -43,6 +41,10 @@ MW_FREE = {
 }
 
 CATALYTIC_IONS = {"ZN", "MG", "CA", "MN", "FE", "CU", "CO", "NI"}
+IGNORE_LIGAND_RESNAMES = CATALYTIC_IONS | {
+    "HOH", "WAT", "DOD", "SO4", "PO4", "GOL", "EDO", "DMS", "ACT",
+    "CL", "NA", "K", "BR", "PEG", "MPD", "FMT", "CIT", "TRS", "MES",
+}
 ALLOWED_PDB_HOSTS = {"alphafold.ebi.ac.uk", "files.rcsb.org"}
 
 
@@ -116,7 +118,6 @@ def analyze_sequence(raw_text: str) -> Dict[str, Any]:
             hi = mid
     pi = (lo + hi) / 2.0
 
-    # Pace et al. (1995) molar extinction coefficient at 280 nm (M^-1 cm^-1)
     n_w = counts.get("W", 0)
     n_y = counts.get("Y", 0)
     n_c = counts.get("C", 0)
@@ -247,8 +248,92 @@ def download_allowed_pdb(pdb_url: str, timeout: int = 25) -> str:
     return resp.text
 
 
-def clean_pdb_text(pdb_text: str, keep_ions: bool = False) -> Tuple[str, Dict[str, Any]]:
-    """Clean PDB coordinate text for docking preparation and compute SHA-256 checksum."""
+def inspect_pdb_structure(pdb_text: str, padding_angstrom: float = 8.0, min_box: float = 20.0) -> Dict[str, Any]:
+    """Inspect chains, missing-residue chain breaks, and co-crystallized ligand AutoDock Vina boxes."""
+    chain_atoms: Dict[str, int] = defaultdict(int)
+    chain_res: Dict[str, Set[int]] = defaultdict(set)
+    lig_coords: Dict[Tuple[str, str, int], List[Tuple[float, float, float]]] = defaultdict(list)
+
+    for line in str(pdb_text or "").splitlines():
+        rec = line[:6].strip()
+        if rec == "ATOM" and len(line) >= 26:
+            chain = line[21].strip() or "_"
+            chain_atoms[chain] += 1
+            try:
+                resseq = int(line[22:26].strip())
+                chain_res[chain].add(resseq)
+            except ValueError:
+                pass
+        elif rec == "HETATM" and len(line) >= 54:
+            resname = line[17:20].strip().upper()
+            if not resname or resname in IGNORE_LIGAND_RESNAMES:
+                continue
+            chain = line[21].strip() or "_"
+            try:
+                resseq = int(line[22:26].strip())
+                x = float(line[30:38].strip())
+                y = float(line[38:46].strip())
+                z = float(line[46:54].strip())
+                lig_coords[(resname, chain, resseq)].append((x, y, z))
+            except ValueError:
+                continue
+
+    chains = [
+        {"chain": ch, "residue_count": len(chain_res[ch]), "atom_count": chain_atoms[ch]}
+        for ch in sorted(chain_atoms.keys())
+    ]
+
+    chain_breaks: List[Dict[str, Any]] = []
+    for ch in sorted(chain_res.keys()):
+        nums = sorted(chain_res[ch])
+        for a, b in zip(nums, nums[1:]):
+            if b - a > 1:
+                chain_breaks.append(
+                    {"chain": ch, "after_resseq": a, "before_resseq": b, "missing_count": b - a - 1}
+                )
+
+    ligand_boxes: List[Dict[str, Any]] = []
+    for (resname, chain, resseq), pts in sorted(lig_coords.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        if len(pts) < 5:
+            continue
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        zs = [p[2] for p in pts]
+        cx = round(sum(xs) / len(xs), 2)
+        cy = round(sum(ys) / len(ys), 2)
+        cz = round(sum(zs) / len(zs), 2)
+        sx = round(max(min_box, (max(xs) - min(xs)) + padding_angstrom), 2)
+        sy = round(max(min_box, (max(ys) - min(ys)) + padding_angstrom), 2)
+        sz = round(max(min_box, (max(zs) - min(zs)) + padding_angstrom), 2)
+        vina_args = f"--center_x {cx} --center_y {cy} --center_z {cz} --size_x {sx} --size_y {sy} --size_z {sz}"
+        ligand_boxes.append(
+            {
+                "resname": resname,
+                "chain": chain,
+                "resseq": resseq,
+                "atom_count": len(pts),
+                "center": {"x": cx, "y": cy, "z": cz},
+                "size": {"x": sx, "y": sy, "z": sz},
+                "vina_args": vina_args,
+            }
+        )
+
+    return {
+        "chains": chains,
+        "chain_breaks": chain_breaks,
+        "ligand_boxes": ligand_boxes,
+    }
+
+
+def clean_pdb_text(
+    pdb_text: str,
+    keep_ions: bool = False,
+    chains: Optional[Sequence[str]] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Inspect chains/ligands, clean PDB coordinates for docking prep, and compute SHA-256."""
+    inspection = inspect_pdb_structure(pdb_text)
+    chain_filter = {c.strip().upper() for c in chains if c.strip()} if chains else None
+
     kept: List[str] = []
     atom_kept = 0
     water_removed = 0
@@ -256,6 +341,7 @@ def clean_pdb_text(pdb_text: str, keep_ions: bool = False) -> Tuple[str, Dict[st
     ions_kept = 0
     altloc_removed = 0
     anisou_removed = 0
+    chains_removed_atoms = 0
 
     for line in str(pdb_text or "").splitlines():
         rec = line[:6].strip()
@@ -263,6 +349,10 @@ def clean_pdb_text(pdb_text: str, keep_ions: bool = False) -> Tuple[str, Dict[st
             anisou_removed += 1
             continue
         if rec == "ATOM":
+            chain_id = (line[21].strip() or "_").upper() if len(line) > 21 else "_"
+            if chain_filter is not None and chain_id not in chain_filter:
+                chains_removed_atoms += 1
+                continue
             altloc = line[16] if len(line) > 16 else " "
             if altloc not in {" ", "A"}:
                 altloc_removed += 1
@@ -271,19 +361,24 @@ def clean_pdb_text(pdb_text: str, keep_ions: bool = False) -> Tuple[str, Dict[st
             atom_kept += 1
         elif rec == "HETATM":
             resname = line[17:20].strip().upper() if len(line) >= 20 else ""
+            chain_id = (line[21].strip() or "_").upper() if len(line) > 21 else "_"
             if resname in {"HOH", "WAT", "DOD"}:
                 water_removed += 1
                 continue
-            if keep_ions and resname in CATALYTIC_IONS:
+            if keep_ions and resname in CATALYTIC_IONS and (chain_filter is None or chain_id in chain_filter):
                 kept.append(line)
                 ions_kept += 1
             else:
                 hetatm_removed += 1
         elif rec in {"TER", "END"}:
+            if rec == "TER" and chain_filter is not None and len(line) > 21:
+                chain_id = (line[21].strip() or "_").upper()
+                if chain_id not in chain_filter:
+                    continue
             kept.append(line)
 
     if not kept or not any(l.startswith("ATOM") for l in kept):
-        raise ValueError("PDB input contains no valid ATOM coordinates.")
+        raise ValueError("No valid ATOM coordinates remain after filtering.")
 
     if not kept[-1].startswith("END"):
         kept.append("END")
@@ -296,7 +391,10 @@ def clean_pdb_text(pdb_text: str, keep_ions: bool = False) -> Tuple[str, Dict[st
         "hetatm_removed": hetatm_removed,
         "altloc_removed": altloc_removed,
         "anisou_removed": anisou_removed,
+        "chains_removed_atoms": chains_removed_atoms,
         "keep_ions": keep_ions,
+        "selected_chains": sorted(chain_filter) if chain_filter else [],
         "cleaned_sha256": hashlib.sha256(cleaned.encode("utf-8")).hexdigest(),
+        "inspection": inspection,
     }
     return cleaned, stats

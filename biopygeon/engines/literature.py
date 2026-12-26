@@ -1,4 +1,4 @@
-"""Deterministic multi-source scientific literature engine with SHA-256 audit."""
+"""Deterministic multi-source scientific literature engine with PubMed abstracts, pagination, PRISMA & SHA-256 audit."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import io
 import json
 import re
 import time
+import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -29,8 +31,11 @@ CSV_COLUMNS = [
     "doi",
     "doi_url",
     "source",
+    "screening_status",
+    "exclusion_reason",
     "abstract",
 ]
+VALID_SCREENING = {"Pending", "Included", "Excluded"}
 
 
 def _make_session() -> requests.Session:
@@ -81,6 +86,11 @@ def _parse_int(val: Any, default: int = 0) -> int:
         return default
 
 
+def _normalize_screening_status(val: Any) -> str:
+    s = str(val or "").strip().capitalize()
+    return s if s in VALID_SCREENING else "Pending"
+
+
 def search_openalex(
     query: str,
     max_results: int = 25,
@@ -90,12 +100,9 @@ def search_openalex(
     email: Optional[str] = None,
     timeout: int = 20,
 ) -> List[Dict[str, Any]]:
-    """Query OpenAlex works API without requiring an API key."""
+    """Query OpenAlex works API with pagination (up to 500 records, zero API key required)."""
     url = "https://api.openalex.org/works"
-    params: Dict[str, Any] = {
-        "search": query,
-        "per-page": max(1, min(100, int(max_results))),
-    }
+    target = max(1, min(500, int(max_results)))
     filters: List[str] = []
     if year_from and year_to:
         filters.append(f"publication_year:{year_from}-{year_to}")
@@ -105,51 +112,115 @@ def search_openalex(
         filters.append(f"publication_year:<{int(year_to) + 1}")
     if oa_only:
         filters.append("is_oa:true")
-    if filters:
-        params["filter"] = ",".join(filters)
 
     polite_email = (email if email is not None else get_user_email()).strip()
-    if polite_email:
-        params["mailto"] = polite_email
-
     session = _make_session()
-    resp = session.get(url, params=params, timeout=timeout)
-    resp.raise_for_status()
-    data = resp.json()
-
     results: List[Dict[str, Any]] = []
-    for work in data.get("results", []):
-        title = str(work.get("title") or "").strip()
-        if not title:
-            continue
-        authors = [
-            a.get("author", {}).get("display_name", "")
-            for a in (work.get("authorships") or [])
-            if a.get("author", {}).get("display_name")
-        ]
-        primary_loc = work.get("primary_location") or {}
-        source_obj = primary_loc.get("source") or {}
-        journal = str(source_obj.get("display_name") or "Unknown").strip()
-        doi = normalize_doi(work.get("doi"))
-        is_oa_flag = bool((work.get("open_access") or {}).get("is_oa", False))
-        abstract = _reconstruct_openalex_abstract(work.get("abstract_inverted_index"))
-        landing = str(primary_loc.get("landing_page_url") or "")
+    page = 1
 
-        results.append(
-            {
-                "title": title,
-                "authors": ", ".join(authors) if authors else "Unknown",
-                "journal": journal,
-                "year": _parse_int(work.get("publication_year"), 0),
-                "citations": _parse_int(work.get("cited_by_count"), 0),
-                "is_oa": "Yes" if is_oa_flag else "No",
-                "doi": doi,
-                "doi_url": f"https://doi.org/{doi}" if doi else landing,
-                "source": "OpenAlex",
-                "abstract": abstract,
-            }
-        )
+    while len(results) < target:
+        per_page = min(100, target - len(results))
+        params: Dict[str, Any] = {
+            "search": query,
+            "per-page": per_page,
+            "page": page,
+        }
+        if filters:
+            params["filter"] = ",".join(filters)
+        if polite_email:
+            params["mailto"] = polite_email
+
+        resp = session.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        works = resp.json().get("results") or []
+        if not works:
+            break
+
+        for work in works:
+            title = str(work.get("title") or "").strip()
+            if not title:
+                continue
+            authors = [
+                a.get("author", {}).get("display_name", "")
+                for a in (work.get("authorships") or [])
+                if a.get("author", {}).get("display_name")
+            ]
+            primary_loc = work.get("primary_location") or {}
+            source_obj = primary_loc.get("source") or {}
+            journal = str(source_obj.get("display_name") or "Unknown").strip()
+            doi = normalize_doi(work.get("doi"))
+            is_oa_flag = bool((work.get("open_access") or {}).get("is_oa", False))
+            abstract = _reconstruct_openalex_abstract(work.get("abstract_inverted_index"))
+            landing = str(primary_loc.get("landing_page_url") or "")
+
+            results.append(
+                {
+                    "title": title,
+                    "authors": ", ".join(authors) if authors else "Unknown",
+                    "journal": journal,
+                    "year": _parse_int(work.get("publication_year"), 0),
+                    "citations": _parse_int(work.get("cited_by_count"), 0),
+                    "is_oa": "Yes" if is_oa_flag else "No",
+                    "doi": doi,
+                    "doi_url": f"https://doi.org/{doi}" if doi else landing,
+                    "source": "OpenAlex",
+                    "screening_status": "Pending",
+                    "exclusion_reason": "",
+                    "abstract": abstract,
+                }
+            )
+            if len(results) >= target:
+                break
+
+        if len(works) < per_page:
+            break
+        page += 1
     return results
+
+
+def _fetch_pubmed_abstracts(
+    session: requests.Session,
+    pmids: Sequence[str],
+    polite_email: str,
+    timeout: int = 20,
+) -> Dict[str, str]:
+    """Fetch PubMed abstracts in XML batches via NCBI E-utilities efetch."""
+    abstracts: Dict[str, str] = {}
+    for start in range(0, len(pmids), 100):
+        chunk = pmids[start : start + 100]
+        params: Dict[str, Any] = {
+            "db": "pubmed",
+            "id": ",".join(chunk),
+            "retmode": "xml",
+            "tool": "biopygeon",
+        }
+        if polite_email:
+            params["email"] = polite_email
+        try:
+            resp = session.get(
+                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+                params=params,
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            root = ET.fromstring(resp.text)
+            for article in root.findall(".//PubmedArticle"):
+                pmid_el = article.find(".//MedlineCitation/PMID")
+                if pmid_el is None or not (pmid_el.text or "").strip():
+                    continue
+                pmid = pmid_el.text.strip()
+                parts: List[str] = []
+                for abs_el in article.findall(".//Article/Abstract/AbstractText"):
+                    text = "".join(abs_el.itertext()).strip()
+                    if not text:
+                        continue
+                    label = abs_el.attrib.get("Label", "").strip()
+                    parts.append(f"{label}: {text}" if label else text)
+                if parts:
+                    abstracts[pmid] = " ".join(parts)
+        except Exception as exc:
+            logger.warning("PubMed efetch abstract batch failed: %s", exc)
+    return abstracts
 
 
 def search_pubmed(
@@ -159,10 +230,12 @@ def search_pubmed(
     year_to: Optional[int] = None,
     oa_only: bool = False,
     email: Optional[str] = None,
+    fetch_abstracts: bool = True,
     timeout: int = 20,
 ) -> List[Dict[str, Any]]:
-    """Query NCBI PubMed via E-utilities (esearch + esummary) using pure requests."""
+    """Query NCBI PubMed via E-utilities (esearch + esummary + efetch XML abstracts), up to 500 records."""
     polite_email = (email if email is not None else get_user_email()).strip()
+    target = max(1, min(500, int(max_results)))
     term = query
     if year_from or year_to:
         y1 = int(year_from) if year_from else 1900
@@ -175,7 +248,7 @@ def search_pubmed(
     esearch_params: Dict[str, Any] = {
         "db": "pubmed",
         "term": term,
-        "retmax": max(1, min(100, int(max_results))),
+        "retmax": target,
         "retmode": "json",
         "tool": "biopygeon",
     }
@@ -192,60 +265,66 @@ def search_pubmed(
     if not id_list:
         return []
 
-    esum_params: Dict[str, Any] = {
-        "db": "pubmed",
-        "id": ",".join(id_list),
-        "retmode": "json",
-        "tool": "biopygeon",
-    }
-    if polite_email:
-        esum_params["email"] = polite_email
-
-    r_sum = session.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
-        params=esum_params,
-        timeout=timeout,
-    )
-    r_sum.raise_for_status()
-    summary_root = r_sum.json().get("result", {})
+    abstracts = _fetch_pubmed_abstracts(session, id_list, polite_email, timeout=timeout) if fetch_abstracts else {}
 
     results: List[Dict[str, Any]] = []
-    for pmid in id_list:
-        rec = summary_root.get(str(pmid))
-        if not isinstance(rec, dict):
-            continue
-        title = str(rec.get("title") or "").strip().rstrip(".")
-        if not title:
-            continue
-        authors = [a.get("name", "") for a in (rec.get("authors") or []) if a.get("name")]
-        journal = str(rec.get("fulljournalname") or rec.get("source") or "Unknown").strip()
-        pubdate = str(rec.get("pubdate") or "")
-        yr_match = re.search(r"(\d{4})", pubdate)
-        year = int(yr_match.group(1)) if yr_match else 0
+    for start in range(0, len(id_list), 100):
+        chunk = id_list[start : start + 100]
+        esum_params: Dict[str, Any] = {
+            "db": "pubmed",
+            "id": ",".join(chunk),
+            "retmode": "json",
+            "tool": "biopygeon",
+        }
+        if polite_email:
+            esum_params["email"] = polite_email
 
-        doi = ""
-        has_pmc = False
-        for aid in rec.get("articleids") or []:
-            idtype = str(aid.get("idtype") or "").lower()
-            if idtype == "doi":
-                doi = normalize_doi(aid.get("value"))
-            elif idtype == "pmc" and aid.get("value"):
-                has_pmc = True
-
-        results.append(
-            {
-                "title": title,
-                "authors": ", ".join(authors) if authors else "Unknown",
-                "journal": journal,
-                "year": year,
-                "citations": 0,
-                "is_oa": "Yes" if has_pmc else "No",
-                "doi": doi,
-                "doi_url": f"https://doi.org/{doi}" if doi else f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
-                "source": "PubMed",
-                "abstract": "",
-            }
+        r_sum = session.get(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+            params=esum_params,
+            timeout=timeout,
         )
+        r_sum.raise_for_status()
+        summary_root = r_sum.json().get("result", {})
+
+        for pmid in chunk:
+            rec = summary_root.get(str(pmid))
+            if not isinstance(rec, dict):
+                continue
+            title = str(rec.get("title") or "").strip().rstrip(".")
+            if not title:
+                continue
+            authors = [a.get("name", "") for a in (rec.get("authors") or []) if a.get("name")]
+            journal = str(rec.get("fulljournalname") or rec.get("source") or "Unknown").strip()
+            pubdate = str(rec.get("pubdate") or "")
+            yr_match = re.search(r"(\d{4})", pubdate)
+            year = int(yr_match.group(1)) if yr_match else 0
+
+            doi = ""
+            has_pmc = False
+            for aid in rec.get("articleids") or []:
+                idtype = str(aid.get("idtype") or "").lower()
+                if idtype == "doi":
+                    doi = normalize_doi(aid.get("value"))
+                elif idtype == "pmc" and aid.get("value"):
+                    has_pmc = True
+
+            results.append(
+                {
+                    "title": title,
+                    "authors": ", ".join(authors) if authors else "Unknown",
+                    "journal": journal,
+                    "year": year,
+                    "citations": 0,
+                    "is_oa": "Yes" if has_pmc else "No",
+                    "doi": doi,
+                    "doi_url": f"https://doi.org/{doi}" if doi else f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+                    "source": "PubMed",
+                    "screening_status": "Pending",
+                    "exclusion_reason": "",
+                    "abstract": abstracts.get(str(pmid), ""),
+                }
+            )
     return results
 
 
@@ -257,8 +336,9 @@ def search_europepmc(
     oa_only: bool = False,
     timeout: int = 20,
 ) -> List[Dict[str, Any]]:
-    """Query Europe PMC REST API (zero API key required, rich biomedical metadata)."""
+    """Query Europe PMC REST API with cursor pagination (up to 500 records, zero API key required)."""
     q = query.strip()
+    target = max(1, min(500, int(max_results)))
     if year_from or year_to:
         y1 = int(year_from) if year_from else 1900
         y2 = int(year_to) if year_to else datetime.now(timezone.utc).year
@@ -266,57 +346,74 @@ def search_europepmc(
     if oa_only:
         q = f"({q}) AND (OPEN_ACCESS:y)"
 
-    params: Dict[str, Any] = {
-        "query": q,
-        "format": "json",
-        "resultType": "core",
-        "pageSize": max(1, min(100, int(max_results))),
-    }
     session = _make_session()
-    resp = session.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search", params=params, timeout=timeout)
-    resp.raise_for_status()
-    items = (resp.json().get("resultList") or {}).get("result") or []
-
     results: List[Dict[str, Any]] = []
-    for rec in items:
-        title = str(rec.get("title") or "").strip().rstrip(".")
-        if not title:
-            continue
-        authors = str(rec.get("authorString") or "Unknown").strip().rstrip(".") or "Unknown"
-        journal = str(
-            rec.get("journalTitle")
-            or (rec.get("journalInfo") or {}).get("journal", {}).get("title")
-            or "Unknown"
-        ).strip()
-        year = _parse_int(rec.get("pubYear"), 0)
-        citations = _parse_int(rec.get("citedByCount"), 0)
-        is_oa_flag = str(rec.get("isOpenAccess") or "").strip().upper() == "Y"
-        doi = normalize_doi(rec.get("doi"))
-        pmid = str(rec.get("pmid") or "").strip()
-        pmcid = str(rec.get("pmcid") or "").strip()
-        if doi:
-            doi_url = f"https://doi.org/{doi}"
-        elif pmcid:
-            doi_url = f"https://europepmc.org/article/PMC/{pmcid}"
-        elif pmid:
-            doi_url = f"https://europepmc.org/article/MED/{pmid}"
-        else:
-            doi_url = ""
-        abstract = str(rec.get("abstractText") or "").strip()
-        results.append(
-            {
-                "title": title,
-                "authors": authors,
-                "journal": journal or "Unknown",
-                "year": year,
-                "citations": citations,
-                "is_oa": "Yes" if is_oa_flag else "No",
-                "doi": doi,
-                "doi_url": doi_url,
-                "source": "Europe PMC",
-                "abstract": abstract,
-            }
-        )
+    cursor = "*"
+
+    while len(results) < target:
+        page_size = min(100, target - len(results))
+        params: Dict[str, Any] = {
+            "query": q,
+            "format": "json",
+            "resultType": "core",
+            "pageSize": page_size,
+            "cursorMark": cursor,
+        }
+        resp = session.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search", params=params, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json()
+        items = (payload.get("resultList") or {}).get("result") or []
+        if not items:
+            break
+
+        for rec in items:
+            title = str(rec.get("title") or "").strip().rstrip(".")
+            if not title:
+                continue
+            authors = str(rec.get("authorString") or "Unknown").strip().rstrip(".") or "Unknown"
+            journal = str(
+                rec.get("journalTitle")
+                or (rec.get("journalInfo") or {}).get("journal", {}).get("title")
+                or "Unknown"
+            ).strip()
+            year = _parse_int(rec.get("pubYear"), 0)
+            citations = _parse_int(rec.get("citedByCount"), 0)
+            is_oa_flag = str(rec.get("isOpenAccess") or "").strip().upper() == "Y"
+            doi = normalize_doi(rec.get("doi"))
+            pmid = str(rec.get("pmid") or "").strip()
+            pmcid = str(rec.get("pmcid") or "").strip()
+            if doi:
+                doi_url = f"https://doi.org/{doi}"
+            elif pmcid:
+                doi_url = f"https://europepmc.org/article/PMC/{pmcid}"
+            elif pmid:
+                doi_url = f"https://europepmc.org/article/MED/{pmid}"
+            else:
+                doi_url = ""
+            abstract = str(rec.get("abstractText") or "").strip()
+            results.append(
+                {
+                    "title": title,
+                    "authors": authors,
+                    "journal": journal or "Unknown",
+                    "year": year,
+                    "citations": citations,
+                    "is_oa": "Yes" if is_oa_flag else "No",
+                    "doi": doi,
+                    "doi_url": doi_url,
+                    "source": "Europe PMC",
+                    "screening_status": "Pending",
+                    "exclusion_reason": "",
+                    "abstract": abstract,
+                }
+            )
+            if len(results) >= target:
+                break
+
+        next_cursor = payload.get("nextCursorMark")
+        if not next_cursor or next_cursor == cursor or len(items) < page_size:
+            break
+        cursor = next_cursor
     return results
 
 
@@ -390,6 +487,8 @@ def search_semanticscholar(
                 "doi": doi,
                 "doi_url": f"https://doi.org/{doi}" if doi else "",
                 "source": "Semantic Scholar",
+                "screening_status": "Pending",
+                "exclusion_reason": "",
                 "abstract": str(paper.get("abstract") or "").strip(),
             }
         )
@@ -429,6 +528,8 @@ def deduplicate_records(records: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[st
             "doi": doi,
             "doi_url": str(raw.get("doi_url") or (f"https://doi.org/{doi}" if doi else "")).strip(),
             "source": str(raw.get("source") or "Unknown").strip(),
+            "screening_status": _normalize_screening_status(raw.get("screening_status")),
+            "exclusion_reason": str(raw.get("exclusion_reason") or "").strip(),
             "abstract": str(raw.get("abstract") or "").strip(),
         }
 
@@ -469,6 +570,41 @@ def deduplicate_records(records: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[st
         "matched_by_title": matched_by_title,
     }
     return merged, stats
+
+
+def compute_prisma_counts(
+    records: Sequence[Dict[str, Any]],
+    raw_total: Optional[int] = None,
+    duplicates_removed: int = 0,
+) -> Dict[str, Any]:
+    """Summarize PRISMA 2020-aligned screening counts from active corpus."""
+    included = 0
+    excluded = 0
+    pending = 0
+    reasons: Counter[str] = Counter()
+
+    for rec in records:
+        status = _normalize_screening_status(rec.get("screening_status"))
+        if status == "Included":
+            included += 1
+        elif status == "Excluded":
+            excluded += 1
+            reason = str(rec.get("exclusion_reason") or "").strip() or "Unspecified"
+            reasons[reason] += 1
+        else:
+            pending += 1
+
+    screened = len(records)
+    identified = raw_total if raw_total is not None else screened + duplicates_removed
+    return {
+        "identified": identified,
+        "duplicates_removed": duplicates_removed,
+        "screened": screened,
+        "included": included,
+        "excluded": excluded,
+        "pending": pending,
+        "exclusion_reasons": dict(reasons.most_common()),
+    }
 
 
 def search_literature(
@@ -547,7 +683,9 @@ def records_to_csv(records: Iterable[Dict[str, Any]]) -> str:
     writer = csv.DictWriter(buf, fieldnames=CSV_COLUMNS, extrasaction="ignore")
     writer.writeheader()
     for rec in records:
-        writer.writerow({k: rec.get(k, "") for k in CSV_COLUMNS})
+        row = {k: rec.get(k, "") for k in CSV_COLUMNS}
+        row["screening_status"] = _normalize_screening_status(row.get("screening_status"))
+        writer.writerow(row)
     return buf.getvalue()
 
 
@@ -600,8 +738,13 @@ def build_audit_manifest(
     stats: Dict[str, Any],
 ) -> Dict[str, Any]:
     canonical_records = json.dumps(list(records), ensure_ascii=False, sort_keys=True)
+    prisma = compute_prisma_counts(
+        records,
+        raw_total=stats.get("raw_total", len(records)),
+        duplicates_removed=stats.get("duplicates_removed", 0),
+    )
     return {
-        "schema": "biopygeon-audit-v2",
+        "schema": "biopygeon-audit-v2.1",
         "biopygeon_version": __version__,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "query": query,
@@ -614,6 +757,7 @@ def build_audit_manifest(
             "matched_by_title": stats.get("matched_by_title", 0),
             "source_counts": stats.get("source_counts", {}),
         },
+        "prisma": prisma,
         "errors": stats.get("errors", {}),
         "checksums_sha256": {
             "records_json": sha256_text(canonical_records),

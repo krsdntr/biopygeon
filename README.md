@@ -3,7 +3,7 @@
 **Reproducible Scientific Literature, Bibliometrics & Protein Target Workbench**
 
 [![CI](https://github.com/krsdntr/biopygeon/actions/workflows/ci.yml/badge.svg)](https://github.com/krsdntr/biopygeon/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-2.0.0-0f766e.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-2.1.0-0f766e.svg)](pyproject.toml)
 [![Python](https://img.shields.io/badge/python-3.9%2B-0f172a.svg)](https://www.python.org/)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-334155.svg)](LICENSE)
 
@@ -28,21 +28,22 @@ flowchart LR
 
 ## Key Capabilities
 
-### 1. Multi-Source Literature Search & SHA-256 Audit
-- Queries **OpenAlex**, **PubMed**, and **Europe PMC** by default (**zero API key required**), with **Semantic Scholar** available as an optional source (auto-retries once on HTTP 429 with clean warning messages).
+### 1. Multi-Source Literature Search, PRISMA Screening & SHA-256 Audit
+- Queries **OpenAlex**, **PubMed** (with full **`efetch` XML abstracts**), and **Europe PMC** by default with **pagination up to 500 records/source** (**zero API key required**), plus optional **Semantic Scholar**.
 - Consistent **Open Access filter** across OpenAlex, PubMed (`"open access"[filter]`), and Europe PMC (`OPEN_ACCESS:y`).
 - Deterministic deduplication (normalized DOI first, then normalized title), keeping the highest citation count, non-empty abstract, Open Access flag, and merged provenance (`OpenAlex + PubMed`).
-- Exports clean `corpus.csv`, Zotero/Mendeley-ready `references.bib`, and `audit_manifest.json` with **SHA-256 checksums**.
+- Live **PRISMA screening strip** (`Identified → Deduplicated → Included / Excluded / Pending`) with per-row status & exclusion reasons stored inside `corpus.csv` and `audit_manifest.json`!
+- Persistent **Recent Saved Runs** sidebar to reload past `Biopygeon_Runs` bundles in 1 click.
 
 ### 2. Bibliometric Studio & Offline Standalone Report
 - Auto-loads from Stage 1, accepts **drag-and-drop CSV uploads** (Scopus, OpenAlex, or Biopygeon formats), or previews instantly via **Load Demo Corpus**.
-- Computes KPIs (publications, total & average citations, subset *h*-index, Open Access %, unique journals), yearly trend, top journals, top authors, unigram/bigram keywords, and most-cited publications.
+- Computes KPIs (publications, total & average citations, subset *h*-index, Open Access %, unique journals), yearly trend (with **1-click Download SVG** vector export), top journals, top authors, unigram/bigram keywords, and most-cited publications.
 - Generates a **100% offline-readable standalone HTML report** using inline CSS and inline SVG charts.
 
-### 3. Protein Target Profiling & 3D Docking Prep
+### 3. Protein Target Profiling & AutoDock Vina Docking Prep
 - Accepts **UniProt accessions** (with 1-click presets: `P02769` BSA, `P00698` Lysozyme, `P68082` Myoglobin) or pasted **raw/FASTA sequences** (including an offline FASTA demo).
 - Computes deterministic ProtParam descriptors: length, MW (`kDa`/`Da`), EMBOSS `pI`, net charge at pH 7.4, Kyte–Doolittle `GRAVY`, cysteine count, and `ε280` (reduced/oxidized).
-- Fetches **AlphaFold DB** & **RCSB PDB** metadata, previews structures in 3D, and performs deterministic **PDB docking preparation** (strips `HOH`, `ANISOU`, `altLoc` duplicates, and non-target `HETATM` records — with optional catalytic ion retention) with a **SHA-256 checksum**.
+- Fetches **AlphaFold DB** & **RCSB PDB** metadata, previews structures in 3D, inspects **chains, missing-residue gaps / chain breaks, and co-crystallized ligand centroid + AutoDock Vina grid box** *before* stripping `HETATM`, supports **chain filtering (`--chains A,B`)**, and exports cleaned PDB with SHA-256 verification.
 - Links directly into **[ChemFlow](https://krsdntr.github.io/chemflow/)** for downstream protein purification buffer formulation.
 
 ---
@@ -114,7 +115,7 @@ Ready-to-use packaging files are included under [`packaging/`](packaging/):
 ## Testing & Repository Layout
 
 ```bash
-python -m pytest -v    # Runs 12 unit & integration tests (all offline/mocked)
+python -m pytest -v    # Runs 14 unit & integration tests (all offline/mocked)
 ```
 
 ```text
