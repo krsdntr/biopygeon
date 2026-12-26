@@ -1,4 +1,4 @@
-"""
-Bio-Data CLI - The Last Mile Publication Aggregator
-"""
-__version__ = "0.1.0"
+"""Biopygeon: Reproducible Literature, Bibliometrics & Protein Target Workbench."""
+
+__version__ = "2.0.0"
+__all__ = ["__version__"]

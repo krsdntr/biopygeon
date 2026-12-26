@@ -1,16 +1,30 @@
+"""Lightweight logging configuration for Biopygeon."""
+
+from __future__ import annotations
+
 import logging
-import os
-from pathlib import Path
-from logging.handlers import RotatingFileHandler
+from biopygeon.config import get_app_dir
 
-LOG_DIR = Path.home() / ".biopygeon" / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-LOG_FILE = LOG_DIR / "app.log"
 
-logger = logging.getLogger("biopygeon")
-logger.setLevel(logging.ERROR)
+def get_logger(name: str = "biopygeon") -> logging.Logger:
+    logger = logging.getLogger(name)
+    if logger.handlers:
+        return logger
 
-handler = RotatingFileHandler(LOG_FILE, maxBytes=5*1024*1024, backupCount=2)
-formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-handler.setFormatter(formatter)
-logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        log_dir = get_app_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(log_dir / "biopygeon.log", encoding="utf-8")
+        formatter = logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+        )
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+    except OSError:
+        logger.addHandler(logging.NullHandler())
+
+    return logger
+
+
+logger = get_logger()

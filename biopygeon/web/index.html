@@ -1,0 +1,892 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Biopygeon v2.0 — Reproducible Research Workbench</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230f172a'/><path d='M18 42c6-14 14-20 28-22-4 12-10 22-22 26l-6-4z' fill='%232dd4bf'/><circle cx='38' cy='24' r='3' fill='%230f172a'/></svg>">
+<style>
+  :root {
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --primary: #0f766e;
+    --primary-hover: #115e59;
+    --primary-soft: #f0fdfa;
+    --primary-border: #99f6e4;
+    --dark: #0f172a;
+    --danger: #be123c;
+    --danger-soft: #fff1f2;
+    --radius: 12px;
+    --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans); overflow-x: hidden; }
+  .layout { display: grid; grid-template-columns: 264px 1fr; min-height: 100vh; }
+
+  /* Sidebar */
+  .sidebar {
+    background: #ffffff;
+    border-right: 1px solid var(--line);
+    padding: 18px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 6px; }
+  .brand-mark {
+    width: 36px; height: 36px; border-radius: 10px; background: var(--dark);
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+  .brand-sub { font-size: 10px; font-family: var(--mono); color: var(--primary); text-transform: uppercase; letter-spacing: 0.06em; }
+
+  .nav { display: flex; flex-direction: column; gap: 6px; }
+  .nav-btn {
+    border: 1px solid transparent; background: transparent; color: #334155;
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    padding: 10px 12px; border-radius: 10px; cursor: pointer; text-align: left;
+    font-size: 13px; font-weight: 600; transition: all 0.14s ease;
+  }
+  .nav-btn:hover { background: #f1f5f9; color: var(--ink); }
+  .nav-btn.active { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary-hover); }
+  .step-num {
+    width: 22px; height: 22px; border-radius: 99px; background: #e2e8f0; color: #475569;
+    font-family: var(--mono); font-size: 11px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .nav-btn.active .step-num { background: var(--primary); color: #fff; }
+  .nav-meta { display: block; font-size: 10.5px; font-weight: 400; color: var(--muted); }
+
+  .ws-card {
+    background: var(--dark); color: #e2e8f0; border-radius: 12px; padding: 13px;
+    font-size: 12px; display: flex; flex-direction: column; gap: 8px; margin-top: auto;
+  }
+  .ws-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #5eead4; }
+  .ws-row { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+  .ws-row span { color: #94a3b8; }
+  .ws-row b { font-family: var(--mono); color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 125px; }
+  .ws-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 6px; border-top: 1px solid #1e293b; }
+  .ws-btn {
+    border: 1px solid #334155; background: #1e293b; color: #f8fafc;
+    border-radius: 8px; padding: 6px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .ws-btn:hover { background: #334155; }
+  .ws-btn.danger:hover { background: #9f1239; border-color: #be123c; }
+
+  /* Main */
+  .main { padding: 24px 28px 40px; max-width: 1180px; width: 100%; }
+  .page-head { margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+  .page-head h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+  .page-head p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(15,23,42,0.03);
+  }
+  .card-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #334155; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .grid-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; margin-bottom: 16px; }
+
+  label.fld { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; font-weight: 600; color: #475569; }
+  input[type="text"], input[type="number"], input[type="password"], input[type="email"], textarea, select {
+    border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 11px; font-size: 13px;
+    font-family: inherit; background: #fff; color: var(--ink); outline: none; width: 100%;
+  }
+  input:focus, textarea:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(15,118,110,0.12); }
+  textarea.mono { font-family: var(--mono); font-size: 12px; resize: vertical; }
+
+  .btn {
+    border: 1px solid #cbd5e1; background: #fff; color: #1e293b;
+    padding: 9px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    text-decoration: none; transition: all 0.14s ease;
+  }
+  .btn:hover { background: #f8fafc; border-color: #94a3b8; }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-dark { background: var(--dark); border-color: var(--dark); color: #fff; }
+  .btn-dark:hover { background: #1e293b; }
+  .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 7px; }
+
+  .chip-btn {
+    border: 1px solid var(--line); background: #f8fafc; color: #334155;
+    padding: 5px 10px; border-radius: 99px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .chip-btn:hover { border-color: var(--primary); color: var(--primary-hover); background: var(--primary-soft); }
+
+  .check-pill {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--line); padding: 6px 10px; border-radius: 8px; cursor: pointer; background: #fff;
+  }
+  .check-pill input { accent-color: var(--primary); margin: 0; }
+
+  .kpi { background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 13px 14px; }
+  .kpi .lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
+  .kpi .val { font-family: var(--mono); font-size: 22px; font-weight: 700; margin-top: 4px; color: var(--ink); }
+  .kpi .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .kpi.accent { background: var(--primary-soft); border-color: var(--primary-border); }
+  .kpi.accent .val { color: var(--primary-hover); }
+
+  .audit-bar {
+    background: var(--dark); color: #e2e8f0; border-radius: 10px; padding: 12px 14px;
+    font-family: var(--mono); font-size: 11px; display: flex; flex-wrap: wrap; gap: 14px;
+    align-items: center; justify-content: space-between; margin-bottom: 14px;
+  }
+  .audit-bar b { color: #5eead4; }
+
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f8fafc; font-size: 11px; text-transform: uppercase; color: #475569; letter-spacing: 0.04em; position: sticky; top: 0; }
+  td a { color: var(--primary); font-weight: 600; text-decoration: none; }
+  td a:hover { text-decoration: underline; }
+  .sub-txt { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .badge { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 99px; background: #f1f5f9; color: #334155; }
+  .badge-oa { background: #dcfce7; color: #166534; }
+  .badge-src { background: var(--primary-soft); color: var(--primary-hover); border: 1px solid var(--primary-border); }
+
+  .hbar-row { margin-bottom: 9px; }
+  .hbar-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 3px; }
+  .hbar-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hbar-val { font-family: var(--mono); font-weight: 700; color: var(--primary); flex-shrink: 0; }
+  .hbar-track { height: 7px; background: #f1f5f9; border-radius: 99px; overflow: hidden; }
+  .hbar-fill { height: 100%; background: var(--primary); border-radius: 99px; }
+
+  .kw-wrap { display: flex; flex-wrap: wrap; gap: 7px; }
+  .kw-chip { background: var(--primary-soft); border: 1px solid var(--primary-border); color: var(--primary-hover); font-size: 12px; padding: 4px 10px; border-radius: 99px; }
+  .kw-chip b { font-family: var(--mono); margin-left: 3px; }
+
+  .dropzone {
+    border: 2px dashed #cbd5e1; border-radius: 10px; padding: 18px; text-align: center;
+    background: #f8fafc; font-size: 12.5px; color: var(--muted); cursor: pointer;
+  }
+  .dropzone:hover { border-color: var(--primary); background: var(--primary-soft); }
+
+  .status-msg { padding: 10px 12px; border-radius: 8px; font-size: 12.5px; margin-top: 10px; }
+  .status-ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; }
+  .status-err { background: var(--danger-soft); border: 1px solid #fecdd3; color: var(--danger); }
+  .status-warn { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
+
+  .viewer-box {
+    width: 100%; height: 320px; border: 1px solid var(--line); border-radius: 10px;
+    background: #f8fafc; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 12.5px; text-align: center; padding: 16px;
+  }
+
+  .empty { text-align: center; padding: 36px 20px; color: var(--muted); font-size: 13px; }
+
+  /* Modal */
+  .modal-bg {
+    display: none; position: fixed; inset: 0; background: rgba(15,23,42,0.45);
+    align-items: center; justify-content: center; z-index: 100; padding: 16px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal { background: #fff; border-radius: 14px; padding: 20px; width: 100%; max-width: 440px; box-shadow: 0 20px 40px rgba(15,23,42,0.2); }
+  .modal h3 { margin: 0 0 6px; font-size: 16px; }
+  .modal p { margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
+
+  @media (max-width: 920px) {
+    .layout { grid-template-columns: 1fr; }
+    .sidebar { height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--line); }
+    .nav { flex-direction: row; overflow-x: auto; }
+    .nav-btn { min-width: 160px; }
+    .ws-card { margin-top: 0; }
+    .grid2, .grid3 { grid-template-columns: 1fr; }
+    .main { padding: 16px 14px 32px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 7h.01"/><path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/>
+          <path d="m20 7 2 .5-2 .5"/><path d="M10 18v3"/><path d="M14 17.75V21"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">Biopygeon</div>
+        <div class="brand-sub">Workbench v2.0</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-btn active" data-tab="lit" onclick="switchTab('lit')">
+        <span class="step-num">1</span>
+        <span>Literature &amp; Audit<span class="nav-meta">Search, Dedupe, SHA-256</span></span>
+      </button>
+      <button class="nav-btn" data-tab="biblio" onclick="switchTab('biblio')">
+        <span class="step-num">2</span>
+        <span>Bibliometric Studio<span class="nav-meta">Charts, Keywords &amp; Report</span></span>
+      </button>
+      <button class="nav-btn" data-tab="target" onclick="switchTab('target')">
+        <span class="step-num">3</span>
+        <span>Protein Target &amp; 3D<span class="nav-meta">ProtParam, AlphaFold, PDB</span></span>
+      </button>
+    </nav>
+
+    <div class="ws-card">
+      <div class="ws-title">Active Workspace</div>
+      <div class="ws-row"><span>Corpus</span><b id="ws-count">0 papers</b></div>
+      <div class="ws-row"><span>CSV SHA</span><b id="ws-sha">—</b></div>
+      <div class="ws-row"><span>Target</span><b id="ws-target">None</b></div>
+      <div class="ws-actions">
+        <button class="ws-btn" onclick="openSettings()">Settings</button>
+        <button class="ws-btn danger" onclick="quitApp()">Quit App</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- TAB 1: LITERATURE & SHA-256 AUDIT -->
+    <section id="tab-lit" class="tab-panel active">
+      <div class="page-head">
+        <div>
+          <h1>Literature Search &amp; SHA-256 Audit</h1>
+          <p>Aggregate OpenAlex + PubMed (no API key required), deduplicate deterministically, and export Zotero-ready BibTeX + audit manifest.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <input id="lit-query" type="text" placeholder="e.g. sea cucumber lectin cancer glycan" style="flex:1;min-width:220px" onkeydown="if(event.key==='Enter') runLitSearch()">
+          <button id="lit-search-btn" class="btn btn-primary" onclick="runLitSearch()">Search &amp; Audit</button>
+        </div>
+
+        <div class="row" style="margin-bottom:12px">
+          <span style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase">Quick queries:</span>
+          <button class="chip-btn" onclick="setQuery('sea cucumber lectin')">sea cucumber lectin</button>
+          <button class="chip-btn" onclick="setQuery('C-type lectin tumor glycan')">C-type lectin tumor glycan</button>
+          <button class="chip-btn" onclick="setQuery('AlphaFold protein ligand docking')">AlphaFold protein docking</button>
+        </div>
+
+        <div class="row" style="gap:10px">
+          <label class="check-pill"><input id="src-openalex" type="checkbox" checked> OpenAlex</label>
+          <label class="check-pill"><input id="src-pubmed" type="checkbox" checked> PubMed</label>
+          <label class="check-pill"><input id="src-s2" type="checkbox"> Semantic Scholar</label>
+          <label class="check-pill"><input id="lit-oa" type="checkbox"> Open Access only</label>
+          <div style="display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap">
+            <input id="lit-limit" type="number" min="5" max="100" value="20" style="width:74px" title="Max per source">
+            <input id="lit-yfrom" type="number" min="1950" max="2030" placeholder="From yr" style="width:88px">
+            <input id="lit-yto" type="number" min="1950" max="2030" placeholder="To yr" style="width:88px">
+          </div>
+        </div>
+
+        <div id="lit-status"></div>
+      </div>
+
+      <div id="lit-results-area" style="display:none">
+        <div class="audit-bar">
+          <div>
+            <b>Audit Trail</b> &nbsp;|&nbsp; Raw: <span id="st-raw">0</span> → Unique: <span id="st-uniq">0</span> (removed <span id="st-dup">0</span> duplicates) &nbsp;|&nbsp; CSV SHA-256: <span id="st-sha">—</span>
+          </div>
+          <div class="row">
+            <a class="btn btn-sm" href="/api/export/csv">CSV</a>
+            <a class="btn btn-sm" href="/api/export/bibtex">BibTeX</a>
+            <a class="btn btn-sm" href="/api/export/manifest">Manifest JSON</a>
+            <button class="btn btn-sm btn-primary" onclick="saveRunBundle()">Save Run Bundle</button>
+            <button class="btn btn-sm btn-dark" onclick="switchTab('biblio')">Open Studio →</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Deduplicated Corpus</span>
+            <input id="lit-filter" type="text" placeholder="Filter titles / journals / authors..." oninput="renderLitTable()" style="max-width:260px;padding:6px 10px;font-size:12px">
+          </div>
+          <div class="table-wrap" style="max-height:460px;overflow-y:auto">
+            <table>
+              <thead><tr><th>#</th><th>Title &amp; Authors</th><th>Journal</th><th>Year</th><th>Cites</th><th>OA</th><th>Source</th></tr></thead>
+              <tbody id="lit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="lit-empty" class="card empty">
+        Run a multi-source query above — or jump to <b>Bibliometric Studio</b> to load a local CSV or the built-in demo corpus.
+      </div>
+    </section>
+
+    <!-- TAB 2: BIBLIOMETRIC STUDIO -->
+    <section id="tab-biblio" class="tab-panel">
+      <div class="page-head">
+        <div>
+          <h1>Bibliometric Studio</h1>
+          <p>Analyze the active search run, upload any Scopus/OpenAlex/Biopygeon CSV, or explore the built-in demo corpus.</p>
+        </div>
+        <div class="row">
+          <button class="btn btn-sm" onclick="loadDemoCorpus()">Load Demo Corpus</button>
+          <a id="btn-dl-report" class="btn btn-sm btn-primary" href="/api/export/report" style="display:none">Download HTML Report</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <label class="dropzone" for="csv-upload" style="display:block">
+          <b>Upload CSV corpus</b> (Scopus, OpenAlex, or Biopygeon export) — click to browse
+          <input id="csv-upload" type="file" accept=".csv" style="display:none" onchange="handleCsvUpload(event)">
+        </label>
+        <div id="biblio-status"></div>
+      </div>
+
+      <div id="biblio-content" style="display:none">
+        <div class="grid-kpi" id="biblio-kpis"></div>
+
+        <div class="card">
+          <div class="card-title"><span>Publication Trend by Year</span></div>
+          <div id="chart-years"></div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-title"><span>Top Journals</span></div>
+            <div id="chart-journals"></div>
+          </div>
+          <div class="card">
+            <div class="card-title"><span>Top Authors</span></div>
+            <div id="chart-authors"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Top Terms &amp; Bigrams</span></div>
+          <div id="chart-keywords" class="kw-wrap"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Most Cited Publications</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>#</th><th>Title &amp; Authors</th><th>Journal</th><th>Year</th><th>Cites</th><th>OA</th></tr></thead>
+              <tbody id="biblio-top-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="biblio-empty" class="card empty">
+        No corpus loaded yet. Search in Tab 1, upload a CSV above, or click <b>Load Demo Corpus</b> to preview instantly.
+      </div>
+    </section>
+
+    <!-- TAB 3: PROTEIN TARGET & 3D PREP -->
+    <section id="tab-target" class="tab-panel">
+      <div class="page-head">
+        <div>
+          <h1>Protein Target &amp; Docking Prep</h1>
+          <p>Compute deterministic ProtParam descriptors, inspect AlphaFold/RCSB structures, and clean PDB coordinates with SHA-256 checksum.</p>
+        </div>
+        <a class="btn btn-sm btn-primary" href="https://krsdntr.github.io/chemflow/" target="_blank" rel="noreferrer">Formulate Buffer in ChemFlow ↗</a>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <input id="tgt-uniprot" type="text" placeholder="UniProt ID (e.g. P02769, P00698, P68082)" style="flex:1;min-width:210px;font-family:var(--mono)" onkeydown="if(event.key==='Enter') runTargetAnalyze()">
+          <button id="tgt-btn" class="btn btn-primary" onclick="runTargetAnalyze()">Analyze Target</button>
+        </div>
+
+        <div class="row" style="margin-bottom:10px">
+          <span style="font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase">Samples:</span>
+          <button class="chip-btn" onclick="loadTargetPreset('P02769')">BSA (P02769)</button>
+          <button class="chip-btn" onclick="loadTargetPreset('P00698')">Lysozyme (P00698)</button>
+          <button class="chip-btn" onclick="loadTargetPreset('P68082')">Myoglobin (P68082)</button>
+          <button class="chip-btn" onclick="loadOfflineFastaDemo()">Offline FASTA Demo</button>
+        </div>
+
+        <label class="fld">
+          Optional: Paste Raw / FASTA Sequence (overrides UniProt fetch)
+          <textarea id="tgt-fasta" class="mono" rows="3" placeholder=">sp|P68082|MYG_HORSE&#10;MGLSDGEWQQVLNVWGKVEADIAG..."></textarea>
+        </label>
+        <div id="tgt-status"></div>
+      </div>
+
+      <div id="tgt-results" style="display:none">
+        <div class="audit-bar">
+          <div><b id="tgt-title">Target</b> &nbsp;|&nbsp; Seq SHA-256: <span id="tgt-sha">—</span></div>
+          <a id="tgt-uniprot-link" class="btn btn-sm" href="#" target="_blank" rel="noreferrer" style="display:none">Open UniProt ↗</a>
+        </div>
+
+        <div class="grid-kpi" id="tgt-kpis"></div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-title"><span>3D Structure Sources</span></div>
+            <div id="tgt-structures" style="font-size:12.5px;display:flex;flex-direction:column;gap:10px"></div>
+
+            <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+              <div class="card-title" style="margin-bottom:8px"><span>Clean Local PDB for Docking</span></div>
+              <div class="row">
+                <label class="check-pill"><input id="pdb-keep-ions" type="checkbox"> Keep catalytic ions</label>
+                <label class="btn btn-sm" style="cursor:pointer">Upload .pdb<input type="file" accept=".pdb" style="display:none" onchange="handleLocalPdbClean(event)"></label>
+              </div>
+              <div id="pdb-clean-result"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>Interactive Structure Preview</span>
+              <span id="viewer-badge" class="badge">3Dmol.js</span>
+            </div>
+            <div id="viewer-box" class="viewer-box">
+              Load a PDB / AlphaFold model from the left panel to preview in 3D.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Settings Modal -->
+<div id="settings-modal" class="modal-bg" onclick="if(event.target===this) closeSettings()">
+  <div class="modal">
+    <h3>API &amp; Polite-Pool Settings</h3>
+    <p>No API keys are required. Adding an academic email enables higher polite-pool reliability for OpenAlex and NCBI PubMed.</p>
+    <label class="fld" style="margin-bottom:12px">
+      Polite-Pool Email (optional)
+      <input id="cfg-email" type="email" placeholder="you@university.edu">
+    </label>
+    <label class="fld" style="margin-bottom:16px">
+      Semantic Scholar API Key (optional)
+      <input id="cfg-s2" type="password" placeholder="Leave blank to keep existing / unset">
+    </label>
+    <div id="cfg-status"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px">
+      <button class="btn btn-sm" onclick="closeSettings()">Close</button>
+      <button class="btn btn-sm btn-primary" onclick="saveSettings()">Save Settings</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const APP = { records: [], biblio: null, manifest: null, lastCleanedPdb: '', lastCleanedName: 'cleaned.pdb' };
+
+// Keep server heartbeat alive
+setInterval(() => { fetch('/api/heartbeat', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).catch(() => {}); }, 25000);
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function showMsg(elId, text, kind='ok') {
+  const el = document.getElementById(elId);
+  el.innerHTML = text ? `<div class="status-msg status-${kind}">${esc(text)}</div>` : '';
+}
+
+function switchTab(id) {
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${id}`));
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
+}
+
+function updateWorkspaceUI(ws) {
+  if (!ws) return;
+  document.getElementById('ws-count').textContent = `${ws.record_count || 0} papers`;
+  document.getElementById('ws-sha').textContent = ws.sha256_prefix || '—';
+  document.getElementById('ws-target').textContent = ws.target_label || 'None';
+  document.getElementById('ws-target').title = ws.target_label || '';
+}
+
+function setQuery(q) { document.getElementById('lit-query').value = q; }
+
+async function runLitSearch() {
+  const query = document.getElementById('lit-query').value.trim();
+  if (!query) { showMsg('lit-status', 'Enter a search query first.', 'warn'); return; }
+  const sources = [];
+  if (document.getElementById('src-openalex').checked) sources.push('openalex');
+  if (document.getElementById('src-pubmed').checked) sources.push('pubmed');
+  if (document.getElementById('src-s2').checked) sources.push('semanticscholar');
+  if (!sources.length) { showMsg('lit-status', 'Select at least one source.', 'warn'); return; }
+
+  const btn = document.getElementById('lit-search-btn');
+  btn.disabled = true; btn.textContent = 'Searching...';
+  showMsg('lit-status', 'Querying scholarly APIs and computing SHA-256 audit manifest...', 'ok');
+
+  try {
+    const resp = await fetch('/api/lit/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query,
+        sources,
+        limit: Number(document.getElementById('lit-limit').value) || 20,
+        year_from: document.getElementById('lit-yfrom').value || null,
+        year_to: document.getElementById('lit-yto').value || null,
+        oa_only: document.getElementById('lit-oa').checked,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Search failed.');
+    applyLiteraturePayload(data);
+    const errs = Object.entries((data.stats || {}).errors || {});
+    if (errs.length) {
+      showMsg('lit-status', `Loaded ${data.records.length} unique papers. Warning: ${errs.map(([k,v]) => k+': '+v).join(' | ')}`, 'warn');
+    } else {
+      showMsg('lit-status', `Found ${data.records.length} unique papers (removed ${data.stats.duplicates_removed} duplicates).`, 'ok');
+    }
+  } catch (err) {
+    showMsg('lit-status', err.message, 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Search & Audit';
+  }
+}
+
+function applyLiteraturePayload(data) {
+  APP.records = data.records || [];
+  APP.biblio = data.bibliometrics || null;
+  APP.manifest = data.manifest || null;
+  updateWorkspaceUI(data.workspace);
+
+  document.getElementById('lit-empty').style.display = APP.records.length ? 'none' : 'block';
+  document.getElementById('lit-results-area').style.display = APP.records.length ? 'block' : 'none';
+  document.getElementById('st-raw').textContent = (data.stats || {}).raw_total ?? APP.records.length;
+  document.getElementById('st-uniq').textContent = (data.stats || {}).unique_total ?? APP.records.length;
+  document.getElementById('st-dup').textContent = (data.stats || {}).duplicates_removed ?? 0;
+  const sha = ((APP.manifest || {}).checksums_sha256 || {}).corpus_csv || '';
+  document.getElementById('st-sha').textContent = sha ? sha.slice(0, 14) + '…' : '—';
+
+  renderLitTable();
+  renderBiblioStudio();
+}
+
+function renderLitTable() {
+  const f = (document.getElementById('lit-filter').value || '').toLowerCase();
+  const rows = APP.records.filter(r =>
+    !f || `${r.title} ${r.authors} ${r.journal}`.toLowerCase().includes(f)
+  );
+  const tbody = document.getElementById('lit-tbody');
+  tbody.innerHTML = rows.map((r, i) => `
+    <tr>
+      <td style="font-family:var(--mono);color:var(--muted)">${i + 1}</td>
+      <td>${r.doi_url ? `<a href="${esc(r.doi_url)}" target="_blank" rel="noreferrer">${esc(r.title)}</a>` : esc(r.title)}
+          <div class="sub-txt">${esc((r.authors || '').slice(0, 100))}</div></td>
+      <td>${esc((r.journal || 'Unknown').slice(0, 42))}</td>
+      <td style="font-family:var(--mono)">${r.year || '—'}</td>
+      <td style="font-family:var(--mono);font-weight:700">${r.citations ?? 0}</td>
+      <td><span class="badge ${r.is_oa === 'Yes' ? 'badge-oa' : ''}">${esc(r.is_oa || 'No')}</span></td>
+      <td><span class="badge badge-src">${esc(r.source || '')}</span></td>
+    </tr>
+  `).join('');
+}
+
+async function saveRunBundle() {
+  try {
+    const resp = await fetch('/api/run/save', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Save failed.');
+    showMsg('lit-status', `Saved reproducible bundle (CSV, BibTeX, manifest.json, HTML report) to: ${data.paths.folder}`, 'ok');
+  } catch (err) {
+    showMsg('lit-status', err.message, 'err');
+  }
+}
+
+function renderBiblioStudio() {
+  const b = APP.biblio;
+  const has = b && b.summary && b.summary.total_papers > 0;
+  document.getElementById('biblio-empty').style.display = has ? 'none' : 'block';
+  document.getElementById('biblio-content').style.display = has ? 'block' : 'none';
+  document.getElementById('btn-dl-report').style.display = has ? 'inline-flex' : 'none';
+  if (!has) return;
+
+  const s = b.summary;
+  document.getElementById('biblio-kpis').innerHTML = [
+    ['Publications', s.total_papers, s.year_span, true],
+    ['Total Citations', s.total_citations, `Avg ${s.avg_citations}`, false],
+    ['Subset h-index', s.h_index_subset, 'From active corpus', false],
+    ['Open Access', `${s.oa_percent}%`, `${s.oa_count} OA papers`, false],
+    ['Unique Journals', s.unique_journals, 'Active venues', false],
+  ].map(([lbl, val, sub, acc]) => `
+    <div class="kpi ${acc ? 'accent' : ''}">
+      <div class="lbl">${esc(lbl)}</div>
+      <div class="val">${esc(val)}</div>
+      <div class="sub">${esc(sub)}</div>
+    </div>
+  `).join('');
+
+  // Yearly SVG bar chart
+  const yr = b.yearly_trend || [];
+  if (!yr.length) {
+    document.getElementById('chart-years').innerHTML = '<div class="sub-txt">No publication year data available.</div>';
+  } else {
+    const maxP = Math.max(1, ...yr.map(x => x.papers));
+    const w = 720, h = 210, pl = 36, pr = 16, pt = 20, pb = 30;
+    const pw = w - pl - pr, ph = h - pt - pb;
+    const step = pw / yr.length, bw = Math.max(10, Math.min(44, step * 0.65));
+    const bars = yr.map((it, i) => {
+      const bh = (it.papers / maxP) * ph;
+      const x = pl + i * step + (step - bw) / 2;
+      const y = pt + ph - bh;
+      const showLbl = yr.length <= 16 || i % Math.max(1, Math.floor(yr.length / 10)) === 0 || i === yr.length - 1;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="#0f766e"/>
+              <text x="${(x+bw/2).toFixed(1)}" y="${Math.max(12,y-4).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="#334155">${it.papers}</text>
+              ${showLbl ? `<text x="${(x+bw/2).toFixed(1)}" y="${h-10}" text-anchor="middle" font-size="10.5" fill="#64748b">${it.year}</text>` : ''}`;
+    }).join('');
+    document.getElementById('chart-years').innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block"><line x1="${pl}" y1="${pt+ph}" x2="${w-pr}" y2="${pt+ph}" stroke="#cbd5e1"/>${bars}</svg>`;
+  }
+
+  const hbars = (items, lk, vk) => {
+    if (!items || !items.length) return '<div class="sub-txt">No data.</div>';
+    const mx = Math.max(1, ...items.map(i => i[vk]));
+    return items.map(i => `
+      <div class="hbar-row">
+        <div class="hbar-head"><span class="hbar-lbl" title="${esc(i[lk])}">${esc(i[lk])}</span><span class="hbar-val">${i[vk]}</span></div>
+        <div class="hbar-track"><div class="hbar-fill" style="width:${(i[vk]/mx*100).toFixed(1)}%"></div></div>
+      </div>`).join('');
+  };
+  document.getElementById('chart-journals').innerHTML = hbars(b.top_journals, 'name', 'papers');
+  document.getElementById('chart-authors').innerHTML = hbars(b.top_authors, 'name', 'papers');
+  document.getElementById('chart-keywords').innerHTML = (b.top_keywords || []).map(k =>
+    `<span class="kw-chip">${esc(k.term)}<b>${k.count}</b></span>`
+  ).join('') || '<div class="sub-txt">No keywords extracted.</div>';
+
+  document.getElementById('biblio-top-tbody').innerHTML = (b.top_cited || []).map((p, i) => `
+    <tr>
+      <td style="font-family:var(--mono);color:var(--muted)">${i + 1}</td>
+      <td>${p.doi_url ? `<a href="${esc(p.doi_url)}" target="_blank" rel="noreferrer">${esc(p.title)}</a>` : esc(p.title)}
+          <div class="sub-txt">${esc((p.authors || '').slice(0, 95))}</div></td>
+      <td>${esc((p.journal || '').slice(0, 40))}</td>
+      <td style="font-family:var(--mono)">${p.year || '—'}</td>
+      <td style="font-family:var(--mono);font-weight:700">${p.citations}</td>
+      <td><span class="badge ${p.is_oa === 'Yes' ? 'badge-oa' : ''}">${esc(p.is_oa)}</span></td>
+    </tr>
+  `).join('');
+}
+
+async function handleCsvUpload(ev) {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  uploadCsvText(text, file.name);
+}
+
+async function uploadCsvText(csv_text, label) {
+  try {
+    const resp = await fetch('/api/lit/upload', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ csv_text, label }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'CSV import failed.');
+    applyLiteraturePayload(data);
+    showMsg('biblio-status', `Loaded ${data.records.length} records from "${label}".`, 'ok');
+  } catch (err) {
+    showMsg('biblio-status', err.message, 'err');
+  }
+}
+
+function loadDemoCorpus() {
+  const demoCsv = [
+    'title,authors,journal,year,citations,is_oa,doi,source,abstract',
+    '"Marine sea cucumber lectins as selective cancer glycan binders","Sato M, Tanaka K","Marine Drugs",2024,42,Yes,"10.3390/demo001","OpenAlex","C-type lectins isolated from Holothuriidae sea cucumbers bind tumor-associated carbohydrate antigens including Sialyl-Tn."',
+    '"Chromatographic fractionation of Bohadschia marmorata proteins","Krisdiantoro, Rahman A","Natural Product Research",2025,18,Yes,"10.1080/demo002","OpenAlex","Anion exchange FPLC fractionation and hemagglutination assays of marine body-wall lectins."',
+    '"Structural modeling of C-type lectin CRDs with AlphaFold 3","Chen L, Wu Y","Computational Biology and Chemistry",2025,65,Yes,"10.1016/demo003","PubMed","Benchmarking AlphaFold structural models and AutoDock Vina docking for carbohydrate recognition domains."',
+    '"Reproducibility audit of public lectinome repositories","Tanaka K, Patel R","Database",2024,29,Yes,"10.1093/demo004","OpenAlex","SHA-256 deterministic snapshot verification across UniLectin3D entries for structural bioinformatics."',
+    '"Calcium-dependent hemagglutinins in tropical sea cucumbers","Moura RM, Silva A","Fish & Shellfish Immunology",2022,74,No,"10.1016/demo005","PubMed","Purification and sugar-specificity characterization of sea cucumber lectins using affinity chromatography."',
+    '"Glycan-binding specificity of invertebrate C-type lectins","Patel R, Sato M","Glycobiology",2023,51,Yes,"10.1093/demo006","OpenAlex","Comparative phylogenomics and positive selection analysis of marine invertebrate C-type lectins."',
+  ].join('\n');
+  uploadCsvText(demoCsv, 'Demo Marine Lectin Corpus');
+}
+
+function loadTargetPreset(acc) {
+  document.getElementById('tgt-fasta').value = '';
+  document.getElementById('tgt-uniprot').value = acc;
+  runTargetAnalyze();
+}
+
+function loadOfflineFastaDemo() {
+  document.getElementById('tgt-uniprot').value = '';
+  document.getElementById('tgt-fasta').value = '>sp|P68082|MYG_HORSE Myoglobin (Equus caballus)\nMGLSDGEWQQVLNVWGKVEADIAGHGQEVLIRLFTGHPETLEKFDKFKHLKTEAEMKASEDLKKHGTVVLTALGGILKKKGHHEAELKPLAQSHATKHKIPIKYLEFISDAIIHVLHSKHPGDFGADAQGAMTKALELFRNDIAAKYKELGFQG';
+  runTargetAnalyze(false);
+}
+
+async function runTargetAnalyze(fetchStructures = true) {
+  const uniprot_id = document.getElementById('tgt-uniprot').value.trim();
+  const fasta = document.getElementById('tgt-fasta').value.trim();
+  if (!uniprot_id && !fasta) { showMsg('tgt-status', 'Enter a UniProt ID or paste a FASTA sequence.', 'warn'); return; }
+  const btn = document.getElementById('tgt-btn');
+  btn.disabled = true; btn.textContent = 'Analyzing...';
+  showMsg('tgt-status', 'Computing ProtParam descriptors and checking AlphaFold / RCSB PDB...', 'ok');
+
+  try {
+    const resp = await fetch('/api/target/analyze', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ uniprot_id, fasta, fetch_structures: fetchStructures }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Target analysis failed.');
+    renderTargetResult(data);
+    showMsg('tgt-status', data.warnings?.length ? `Analyzed (${data.warnings.join(' | ')})` : 'Target analysis complete.', data.warnings?.length ? 'warn' : 'ok');
+  } catch (err) {
+    showMsg('tgt-status', err.message, 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Analyze Target';
+  }
+}
+
+function renderTargetResult(data) {
+  updateWorkspaceUI(data.workspace);
+  document.getElementById('tgt-results').style.display = 'block';
+  document.getElementById('tgt-title').textContent = data.label;
+  document.getElementById('tgt-sha').textContent = data.protparam.sequence_sha256.slice(0, 14) + '…';
+
+  const uLink = document.getElementById('tgt-uniprot-link');
+  if (data.metadata?.uniprot_url) { uLink.href = data.metadata.uniprot_url; uLink.style.display = 'inline-flex'; }
+  else { uLink.style.display = 'none'; }
+
+  const p = data.protparam;
+  document.getElementById('tgt-kpis').innerHTML = [
+    ['Length', `${p.length} aa`, p.ignored_count ? `${p.ignored_count} skipped` : 'Standard AA', false],
+    ['Mol. Weight', `${p.molecular_weight_kda} kDa`, `${p.molecular_weight_da.toLocaleString()} Da`, false],
+    ['Isoelectric pI', p.pI.toFixed(2), `Charge @7.4: ${p.charge_at_ph_7_4 > 0 ? '+' : ''}${p.charge_at_ph_7_4}`, true],
+    ['GRAVY', p.gravy.toFixed(3), p.solubility_label, false],
+    ['Cysteines', p.cysteine_count, p.cysteine_count ? 'DTT advised' : 'No Cys', false],
+    ['ε280 (red/ox)', `${p.extinction_reduced}`, `Ox: ${p.extinction_oxidized} M⁻¹cm⁻¹`, false],
+  ].map(([l, v, s, acc]) => `
+    <div class="kpi ${acc ? 'accent' : ''}">
+      <div class="lbl">${esc(l)}</div>
+      <div class="val" style="font-size:19px">${esc(v)}</div>
+      <div class="sub">${esc(s)}</div>
+    </div>`).join('');
+
+  const parts = [];
+  if (data.alphafold) {
+    parts.push(`<div style="padding:10px;border:1px solid var(--primary-border);background:var(--primary-soft);border-radius:9px">
+      <div style="font-weight:700;color:var(--primary-hover)">AlphaFold DB: ${esc(data.alphafold.entry_id)}</div>
+      <div class="sub-txt">Mean pLDDT: <b>${data.alphafold.mean_plddt ?? '—'}</b></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn btn-sm btn-primary" onclick="cleanAndPreviewRemote('${esc(data.alphafold.pdb_url)}', '${esc(data.alphafold.entry_id)}')">Clean &amp; Preview 3D</button>
+        <a class="btn btn-sm" href="${esc(data.alphafold.page_url)}" target="_blank" rel="noreferrer">AlphaFold ↗</a>
+      </div></div>`);
+  }
+  if (data.pdb_hits?.length) {
+    parts.push(`<div><b>RCSB Experimental PDB (${data.pdb_hits.length})</b><div class="row" style="margin-top:6px">` +
+      data.pdb_hits.map(h => `<button class="chip-btn" onclick="cleanAndPreviewRemote('${esc(h.pdb_url)}', '${esc(h.pdb_id)}')">${esc(h.pdb_id)}</button>`).join('') +
+      `</div></div>`);
+  }
+  if (!parts.length) {
+    parts.push('<div class="sub-txt">No remote structures loaded (use a UniProt ID while online, or upload a local .pdb below).</div>');
+  }
+  document.getElementById('tgt-structures').innerHTML = parts.join('');
+}
+
+async function cleanAndPreviewRemote(pdb_url, name) {
+  const keep_ions = document.getElementById('pdb-keep-ions').checked;
+  document.getElementById('pdb-clean-result').innerHTML = '<div class="status-msg status-ok">Downloading &amp; cleaning PDB...</div>';
+  try {
+    const resp = await fetch('/api/target/clean-pdb', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ pdb_url, keep_ions }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'PDB cleaning failed.');
+    showCleanedPdb(data, `${name}_clean.pdb`);
+  } catch (err) {
+    document.getElementById('pdb-clean-result').innerHTML = `<div class="status-msg status-err">${esc(err.message)}</div>`;
+  }
+}
+
+async function handleLocalPdbClean(ev) {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  const pdb_text = await file.text();
+  const keep_ions = document.getElementById('pdb-keep-ions').checked;
+  try {
+    const resp = await fetch('/api/target/clean-pdb', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ pdb_text, keep_ions }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'PDB cleaning failed.');
+    showCleanedPdb(data, file.name.replace(/\.pdb$/i, '') + '_clean.pdb');
+  } catch (err) {
+    document.getElementById('pdb-clean-result').innerHTML = `<div class="status-msg status-err">${esc(err.message)}</div>`;
+  }
+}
+
+function showCleanedPdb(data, filename) {
+  APP.lastCleanedPdb = data.cleaned_pdb;
+  APP.lastCleanedName = filename;
+  const st = data.stats;
+  document.getElementById('pdb-clean-result').innerHTML = `
+    <div class="status-msg status-ok">
+      <b>Cleaned ${esc(filename)}</b> — Kept ${st.atom_kept} ATOMs, ${st.ions_kept} ions | Removed ${st.water_removed} HOH, ${st.hetatm_removed} HETATM, ${st.altloc_removed} altLoc<br>
+      <span style="font-family:var(--mono);font-size:10.5px">SHA-256: ${st.cleaned_sha256.slice(0, 20)}…</span>
+      <div style="margin-top:8px"><button class="btn btn-sm btn-primary" onclick="downloadCleanedPdb()">Download ${esc(filename)}</button></div>
+    </div>`;
+  render3DPreview(data.cleaned_pdb);
+}
+
+function downloadCleanedPdb() {
+  if (!APP.lastCleanedPdb) return;
+  const blob = new Blob([APP.lastCleanedPdb], { type: 'chemical/x-pdb' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = APP.lastCleanedName;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function render3DPreview(pdbText) {
+  const box = document.getElementById('viewer-box');
+  if (window.$3Dmol) {
+    box.innerHTML = '';
+    const v = $3Dmol.createViewer(box, { backgroundColor: '#f8fafc' });
+    v.addModel(pdbText, 'pdb');
+    v.setStyle({}, { cartoon: { color: 'spectrum' } });
+    v.zoomTo();
+    v.render();
+    return;
+  }
+  const s = document.createElement('script');
+  s.src = 'https://3Dmol.org/build/3Dmol-min.js';
+  s.onload = () => render3DPreview(pdbText);
+  s.onerror = () => { box.innerHTML = 'Cleaned PDB ready for download (3D preview requires internet to load 3Dmol.js).'; };
+  document.head.appendChild(s);
+}
+
+async function openSettings() {
+  document.getElementById('settings-modal').classList.add('open');
+  showMsg('cfg-status', '');
+  try {
+    const resp = await fetch('/api/config');
+    const data = await resp.json();
+    document.getElementById('cfg-email').value = data.email || '';
+    document.getElementById('cfg-s2').placeholder = data.has_s2_key ? 'Key saved (leave blank to keep)' : 'Optional Semantic Scholar API key';
+  } catch {}
+}
+function closeSettings() { document.getElementById('settings-modal').classList.remove('open'); }
+async function saveSettings() {
+  const resp = await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      email: document.getElementById('cfg-email').value.trim(),
+      s2_key: document.getElementById('cfg-s2').value.trim(),
+    }),
+  });
+  if (resp.ok) { showMsg('cfg-status', 'Settings saved locally.', 'ok'); document.getElementById('cfg-s2').value = ''; }
+  else { showMsg('cfg-status', 'Failed to save settings.', 'err'); }
+}
+
+async function quitApp() {
+  if (!confirm('Shut down the local Biopygeon server and exit?')) return;
+  try { await fetch('/api/shutdown', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }); } catch {}
+  document.body.innerHTML = '<div style="display:flex;height:100vh;align-items:center;justify-content:center;font-family:Inter,sans-serif;color:#334155"><div><h2 style="margin:0 0 6px">Biopygeon stopped.</h2><p style="margin:0;color:#64748b">You may safely close this window.</p></div></div>';
+}
+</script>
+</body>
+</html>

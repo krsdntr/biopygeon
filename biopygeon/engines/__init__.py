@@ -1,1 +1,1 @@
-# Kosong untuk inisialisasi package
+"""Core deterministic engines for Biopygeon v2.0."""

@@ -1,49 +1,35 @@
+"""CLI commands for optional polite-pool email and Semantic Scholar API key configuration."""
+
+from __future__ import annotations
+
+from typing import Optional
+
 import typer
 from rich.console import Console
 
-app = typer.Typer(no_args_is_help=True)
+from biopygeon.config import get_config_path, load_config, save_config
+
+app = typer.Typer(help="Configure optional polite-pool email and API keys.")
 console = Console()
 
-@app.command("set-key")
-def auth(
-    groq_key: str = typer.Option(None, "--groq-key", help="API Key dari platform Groq Cloud"),
-    s2_key: str = typer.Option(None, "--s2-key", help="API Key dari platform Semantic Scholar"),
-    email: str = typer.Option(None, "--email", help="Email untuk OpenAlex Polite Pool dan NCBI")
-):
-    """
-    Menyimpan kredensial API secara lokal untuk fitur cerdas.
-    """
-    from biopygeon.config import set_groq_key, set_s2_key, set_user_email
-    try:
-        if groq_key:
-            set_groq_key(groq_key)
-            console.print("[bold green][OK][/bold green] Kunci Groq API berhasil disimpan secara lokal.")
-        if s2_key:
-            set_s2_key(s2_key)
-            console.print("[bold green][OK][/bold green] Kunci Semantic Scholar API berhasil disimpan secara lokal.")
-        if email:
-            set_user_email(email)
-            console.print("[bold green][OK][/bold green] Email pengguna berhasil disimpan secara lokal.")
-            
-        if not groq_key and not s2_key and not email:
-            console.print("[!] Tidak ada argumen yang dimasukkan. Gunakan --help untuk melihat opsi.")
-    except Exception as e:
-        console.print(f"[bold red][Error][/bold red] Gagal menyimpan kunci: {e}")
+
+@app.command("set")
+def auth_set(
+    email: Optional[str] = typer.Option(None, "--email", help="Academic email for OpenAlex/NCBI polite pool."),
+    s2_key: Optional[str] = typer.Option(None, "--s2-key", help="Optional Semantic Scholar API key."),
+) -> None:
+    """Save optional configuration locally."""
+    if email is None and s2_key is None:
+        console.print("[yellow]Provide --email and/or --s2-key.[/yellow]")
+        raise typer.Exit(code=1)
+    save_config(email=email, s2_key=s2_key)
+    console.print(f"[green]Saved configuration to[/green] {get_config_path()}")
+
 
 @app.command("status")
-def status():
-    """
-    Melihat status API Key yang tersimpan lokal secara aman.
-    """
-    from biopygeon.config import get_groq_key, get_s2_key, get_user_email
-    groq = get_groq_key()
-    s2 = get_s2_key()
-    email = get_user_email()
-    
-    def mask_key(k):
-        return k[:4] + "*" * 15 + k[-4:] if len(k) > 10 else "Tidak di-set"
-        
-    console.print("[bold cyan]Status Kredensial Lokal (Biopygeon):[/bold cyan]")
-    console.print(f"Groq API Key : {mask_key(groq) if groq else 'Tidak di-set'}")
-    console.print(f"S2 API Key   : {mask_key(s2) if s2 else 'Tidak di-set'}")
-    console.print(f"User Email   : {email if email else 'Tidak di-set'}")
+def auth_status() -> None:
+    """Show current local configuration status."""
+    cfg = load_config()
+    console.print(f"Config file : {get_config_path()}")
+    console.print(f"Email       : {cfg.get('email') or '(not set — optional)'}")
+    console.print(f"S2 API Key  : {'(set)' if cfg.get('s2_key') else '(not set — optional)'}")

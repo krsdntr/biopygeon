@@ -1,189 +1,102 @@
-import typer
+"""CLI commands for multi-source literature search, SHA-256 audit, and bibliometric reporting."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
 import pandas as pd
-import os
+import typer
 from rich.console import Console
 from rich.table import Table
-from rich.prompt import Prompt, Confirm
 
-app = typer.Typer(no_args_is_help=True)
+from biopygeon.engines.bibliometrics import (
+    compute_bibliometrics,
+    normalize_dataframe,
+    render_standalone_report,
+)
+from biopygeon.engines.literature import (
+    build_audit_manifest,
+    records_to_bibtex,
+    records_to_csv,
+    save_run_bundle,
+    search_literature,
+)
+
+app = typer.Typer(help="Literature search, deduplication, SHA-256 audit, and bibliometric reporting.")
 console = Console()
+
 
 @app.command("search")
 def lit_search(
-    query: str = typer.Option(None, "--query", help="Kata kunci pencarian literatur"),
-    limit: int = typer.Option(None, "--limit", help="Jumlah maksimal jurnal yang dikembalikan"),
-    year: int = typer.Option(None, "--year", help="Filter rentang tahun publikasi"),
-    oa: bool = typer.Option(None, "--oa", help="Hanya tampilkan jurnal Open Access"),
-    sort: str = typer.Option(None, "--sort", help="1: Sitasi, 2: Terbaru"),
-    export_csv: bool = typer.Option(None, "--export-csv", help="Simpan data mentah ke CSV"),
-    export_pdf: bool = typer.Option(None, "--export-pdf", help="Buat laporan PDF cerdas (AI)")
-):
-    """
-    Mencari literatur saintifik (Opsi Interaktif tersedia jika argumen kosong).
-    """
-    from biopygeon.config import get_user_email, set_user_email
-    
-    # 0. Pengecekan Email untuk Keamanan API
-    user_email = get_user_email()
-    if not user_email:
-        console.print("[bold yellow][!] Keamanan API: Anda belum mengonfigurasi email.[/bold yellow]")
-        console.print("Server seperti NCBI (PubMed) dan OpenAlex mewajibkan email pengembang untuk menghindari pemblokiran IP.")
-        email_input = Prompt.ask("[bold cyan]Masukkan alamat email Anda[/bold cyan]")
-        set_user_email(email_input)
-        console.print("[bold green][OK][/bold green] Email berhasil disimpan ke konfigurasi lokal.\n")
-        
-    # 1. Mode Interaktif untuk Argumen yang Kosong
-    if query is None:
-        query = Prompt.ask("[bold cyan]Masukkan kata kunci pencarian literatur[/bold cyan]")
-    if limit is None:
-        limit_str = Prompt.ask("[bold cyan]Jumlah maksimal jurnal[/bold cyan]", default="5")
-        limit = int(limit_str)
-    if year is None:
-        year_str = Prompt.ask("[bold cyan]Batasi tahun? (Kosongkan jika tidak)[/bold cyan]", default="")
-        year = int(year_str) if year_str.strip() else None
-    if oa is None:
-        oa = Confirm.ask("[bold cyan]Hanya tampilkan Open Access?[/bold cyan]", default=False)
-    if sort is None:
-        sort = Prompt.ask("[bold cyan]Urutkan berdasarkan (1: Sitasi, 2: Terbaru + relevansi)[/bold cyan]", choices=["1", "2"], default="1")
-        
-    console.print(f"\n[bold blue][+][/bold blue] Mencari jurnal dengan query: '{query}'...")
-    
-    from biopygeon.engines.literature import search_literature_with_fallback
-    from biopygeon.engines.assistant import generate_report
-    from biopygeon.engines.report_generator import save_pdf_report
-    
-    try:
-        with console.status(f"[bold blue]Memulai SearchThink Pipeline untuk '{query}'...[/bold blue]") as status:
-            def update_status(msg):
-                console.print(f"[dim]{msg}[/dim]")
-                status.update(f"[bold blue]{msg}[/bold blue]")
-                
-            results = search_literature_with_fallback(query, max_results=limit, year_filter=year, oa_filter=oa, sort_by=sort, progress_callback=update_status)
-        
-        if not results:
-            console.print("[!] Tidak ada literatur yang ditemukan.")
-            raise typer.Exit()
-            
-        # Konversi ke DataFrame agar seragam
-        df = pd.DataFrame(results)
-            
-        table = Table(title="Hasil Pencarian SearchThink Pipeline", show_header=True, header_style="bold magenta")
-        table.add_column("Judul Jurnal", style="cyan")
-        table.add_column("Sumber", style="blue")
-        table.add_column("Penulis", style="green")
-        table.add_column("Tahun")
-        table.add_column("Sitasi", justify="right")
-        table.add_column("Skor AI", justify="right", style="magenta")
-        table.add_column("OA")
-        
-        for r in results:
-            table.add_row(
-                r['title'], 
-                r.get('source', 'Unknown'),
-                r['authors'], 
-                str(r['year']), 
-                str(r['citations']), 
-                str(r.get('relevance_score', '-')),
-                r['is_oa']
-            )
-            
-        console.print(table)
-        
-        # 2. Interaktif Ekspor CSV & PDF
-        if export_csv is None:
-            export_csv = Confirm.ask("\n[bold cyan]Cetak dataset ke format CSV?[/bold cyan]", default=False)
-            
-        if export_csv:
-            csv_path = os.path.join(os.getcwd(), "hasil_pencarian.csv")
-            df.to_csv(csv_path, index=False)
-            console.print(f"[bold green][OK][/bold green] CSV berhasil disimpan di: {csv_path}")
-            
-        if export_pdf is None:
-            export_pdf = Confirm.ask("[bold cyan]Buat Laporan Eksekutif PDF dengan interpretasi AI?[/bold cyan]", default=False)
-            
-        if export_pdf:
-            console.print("\n[bold yellow][*][/bold yellow] Menghasilkan sintesis AI menggunakan Groq...")
-            ai_text = generate_report(df)
-            
-            console.print("[bold yellow][*][/bold yellow] Merender grafik tren dan dokumen PDF...")
-            pdf_path = save_pdf_report(query, df, ai_text, os.getcwd())
-            console.print(f"[bold green][OK][/bold green] Laporan PDF berhasil dibuat: {pdf_path}")
-            console.print("[dim]Catatan: Data provenance (.provenance.json) juga telah di-generate untuk keperluan audit ilmiah.[/dim]")
-            
-        console.print("\n[OK] Selesai.")
-        
-    except Exception as e:
-        console.print(f"\n[bold red][Error][/bold red] {str(e)}")
-        raise typer.Exit(code=1)
+    query: str = typer.Argument(..., help="Academic search query."),
+    limit: int = typer.Option(25, "--limit", "-n", min=1, max=100, help="Max results per source."),
+    sources: str = typer.Option("openalex,pubmed", "--sources", "-s", help="Comma-separated: openalex,pubmed,s2"),
+    year_from: Optional[int] = typer.Option(None, "--year-from", help="Start publication year."),
+    year_to: Optional[int] = typer.Option(None, "--year-to", help="End publication year."),
+    oa: bool = typer.Option(False, "--oa", help="Open Access papers only (OpenAlex/S2)."),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output folder for reproducible run bundle."),
+) -> None:
+    """Query scholarly APIs, deduplicate deterministically, and optionally save an audited run bundle."""
+    src_list = [s.strip() for s in sources.split(",") if s.strip()]
+    console.print(f"[bold teal]Searching[/bold teal] '{query}' across {src_list} (limit {limit}/source)...")
+    res = search_literature(
+        query=query,
+        sources=src_list,
+        max_results=limit,
+        year_from=year_from,
+        year_to=year_to,
+        oa_only=oa,
+    )
+    records = res["records"]
+    stats = res["stats"]
 
-@app.command("map")
-def lit_map(
-    query: str = typer.Option(None, "--query", help="Kata kunci pencarian bibliometrik"),
-    limit: int = typer.Option(100, "--limit", help="Jumlah jurnal untuk ditarik (100-500 disarankan)"),
-    year: int = typer.Option(None, "--year", help="Filter rentang tahun publikasi")
-):
-    """
-    Membuat Peta Jaringan Bibliometrik (Dashboard HTML) dari data massal.
-    """
-    from biopygeon.config import get_user_email, set_user_email
-    
-    # 0. Pengecekan Email untuk Keamanan API
-    user_email = get_user_email()
-    if not user_email:
-        console.print("[bold yellow][!] Keamanan API: Anda belum mengonfigurasi email.[/bold yellow]")
-        console.print("Server seperti NCBI (PubMed) dan OpenAlex mewajibkan email pengembang untuk menghindari pemblokiran IP.")
-        email_input = Prompt.ask("[bold cyan]Masukkan alamat email Anda[/bold cyan]")
-        set_user_email(email_input)
-        console.print("[bold green][OK][/bold green] Email berhasil disimpan ke konfigurasi lokal.\n")
+    table = Table(title=f"Biopygeon Results ({stats['unique_total']} unique / {stats['raw_total']} raw)")
+    table.add_column("#", justify="right", style="dim")
+    table.add_column("Year", justify="center")
+    table.add_column("Cites", justify="right")
+    table.add_column("OA", justify="center")
+    table.add_column("Title", overflow="fold")
+    table.add_column("Source", style="cyan")
+    for idx, rec in enumerate(records[:15], start=1):
+        table.add_row(str(idx), str(rec["year"] or "—"), str(rec["citations"]), rec["is_oa"], rec["title"][:90], rec["source"])
+    console.print(table)
 
-    if query is None:
-        query = Prompt.ask("[bold cyan]Masukkan kata kunci pemetaan bibliometrik[/bold cyan]")
-        
-    console.print(f"\n[bold blue][+][/bold blue] Menarik data massal untuk: '{query}'...")
-    
-    from biopygeon.engines.literature import search_literature_with_fallback
-    from biopygeon.engines.bibliometrics import render_bibliometric_dashboard
-    
-    try:
-        with console.status(f"[bold blue]Mengunduh metadata literatur (Target: {limit})...[/bold blue]") as status:
-            def update_status(msg):
-                console.print(f"[dim]{msg}[/dim]")
-                status.update(f"[bold blue]{msg}[/bold blue]")
-                
-            # Tarik data massal tanpa mementingkan sorting yang berat, prioritaskan kuantitas
-            results, search_metadata = search_literature_with_fallback(query, max_results=limit, year_filter=year, sort_by="1", progress_callback=update_status, skip_ranking=True, return_metadata=True)
-        
-        if not results:
-            console.print("[!] Tidak ada literatur yang ditemukan.")
-            raise typer.Exit()
-            
-        df = pd.DataFrame(results)
-        console.print(f"[bold green][OK][/bold green] Berhasil mengunduh {len(df)} metadata literatur.")
-        
-        # 1. Simpan CSV Data Mentah
-        csv_path = os.path.join(os.getcwd(), "bibliometrik_raw_data.csv")
-        df.to_csv(csv_path, index=False)
-        console.print(f"[bold green][OK][/bold green] Data mentah berhasil disimpan di: [cyan]{csv_path}[/cyan]")
-        
-        with console.status(f"[bold blue]Merender Bibliometric Dashboard...[/bold blue]") as status:
-            def update_status2(msg):
-                console.print(f"[dim]{msg}[/dim]")
-                status.update(f"[bold blue]{msg}[/bold blue]")
-                
-            html_path = os.path.join(os.getcwd(), "Bibliometric_Dashboard.html")
-            render_bibliometric_dashboard(
-                df, 
-                output_path=html_path, 
-                progress_callback=update_status2,
-                query=query,
-                limit=limit,
-                year=year,
-                metadata=search_metadata
-            )
-            
-        console.print(f"\n[bold green][OK][/bold green] Dashboard Bibliometrik Interaktif berhasil dibuat: [cyan]{html_path}[/cyan]")
-        console.print("[dim]Silakan buka file HTML tersebut menggunakan web browser Anda (Chrome/Firefox/Edge).[/dim]")
-        
-    except Exception as e:
-        console.print(f"\n[bold red][Error][/bold red] {str(e)}")
-        raise typer.Exit(code=1)
+    if stats.get("errors"):
+        for src, msg in stats["errors"].items():
+            console.print(f"[yellow]Warning ({src}):[/yellow] {msg}")
+
+    if out is not None or records:
+        target_dir = out or Path(f"biopygeon_run_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+        csv_text = records_to_csv(records)
+        bib_text = records_to_bibtex(records)
+        params = {"sources": src_list, "limit": limit, "year_from": year_from, "year_to": year_to, "oa_only": oa}
+        manifest = build_audit_manifest(query, params, records, csv_text, bib_text, stats)
+        biblio = compute_bibliometrics(records)
+        html_report = render_standalone_report(query, biblio, manifest)
+        paths = save_run_bundle(target_dir, csv_text, bib_text, manifest, html_report)
+        console.print(f"[green]Bundle saved:[/green] {paths['folder']}")
+        console.print(f"[dim]corpus.csv SHA-256:[/dim] {manifest['checksums_sha256']['corpus_csv']}")
+
+
+@app.command("report")
+def lit_report(
+    csv_file: Path = typer.Argument(..., exists=True, readable=True, help="CSV file (Biopygeon/Scopus/OpenAlex)."),
+    out: Path = typer.Option(Path("bibliometric_report.html"), "--out", "-o", help="Output standalone HTML report path."),
+    title: Optional[str] = typer.Option(None, "--title", "-t", help="Report title."),
+) -> None:
+    """Generate a standalone offline HTML bibliometric report from a CSV file."""
+    df_raw = pd.read_csv(csv_file)
+    df_norm = normalize_dataframe(df_raw)
+    records = df_norm.to_dict(orient="records")
+    csv_text = records_to_csv(records)
+    bib_text = records_to_bibtex(records)
+    stats = {"raw_total": len(records), "unique_total": len(records), "duplicates_removed": 0, "source_counts": {"csv": len(records)}}
+    report_title = title or csv_file.stem
+    manifest = build_audit_manifest(report_title, {"mode": "csv_report"}, records, csv_text, bib_text, stats)
+    biblio = compute_bibliometrics(records)
+    html_out = render_standalone_report(report_title, biblio, manifest)
+    out.write_text(html_out, encoding="utf-8")
+    console.print(f"[green]Report written:[/green] {out.resolve()} ({len(records)} records)")
